@@ -1094,7 +1094,7 @@ await step('maestra incorrecta muestra error; correcta desbloquea', async () => 
 });
 
 /* ---------------- AsyncVault: cuenta y sincronización con la API ---------------- */
-const CLOUD_URL = process.env.AURAVAULT_TEST_URL || '';
+const CLOUD_URL = process.env.ASYNCVAULT_TEST_URL || '';
 if (CLOUD_URL) {
   const cloudEmail = `e2e-${Date.now()}@example.test`;
   const accountPw = 'Cuenta-E2E-2026';
@@ -1159,7 +1159,7 @@ if (CLOUD_URL) {
     await panel.waitForSelector('#gate-pass', { timeout: 8000 });
   });
 } else {
-  console.log('  (AsyncVault · cloud E2E omitido: define AURAVAULT_TEST_URL)');
+  console.log('  (AsyncVault · cloud E2E omitido: define ASYNCVAULT_TEST_URL)');
 }
 
 /* ---------------- tipos de elemento, carpetas y papelera ---------------- */

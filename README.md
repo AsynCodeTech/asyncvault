@@ -77,7 +77,7 @@ Al enfocar el campo de **usuario o contraseña** de un formulario de login:
 - **Almacenamiento local y sincronización**: la bóveda cifrada vive en `chrome.storage.local` como caché; si inicias sesión en AsyncVault, el servidor es la fuente principal entre dispositivos. La sesión desbloqueada (clave derivada, extraíble) vive en memoria y en `chrome.storage.session`, que el navegador no persiste en disco y limpia al cerrarse. Solo si se activa **Mantener sesión** se conserva también en `chrome.storage.local` (`vpKeepSession`) en este dispositivo; la contraseña maestra nunca se guarda.
 - **Qué ve el servidor AsyncVault**: el JSONB v4 con **cada campo cifrado por separado** (AES-256-GCM con AAD por bóveda/sección/id/campo), la sal, el verificador, la pista y metadatos no sensibles (nombre, contador, `updated_at`). Cada tipo de elemento tiene su propia sección (`passwords`, `passkeys`, `notes`, `cards`, `contacts`, `documents`) y `folders`; así un cambio en un tipo nunca pisa a otro. `type`, `cardBrand`, `mimeType` y `fileSize` son derivados y no se guardan; `deletedAt` es un campo cifrado dentro de la sección de cada elemento. Ni la contraseña maestra ni los datos en claro viajan a la API. La contraseña de la **cuenta** (login de la API, distinta de la maestra) se guarda como hash bcrypt en la base `AsyncVault`, junto con `password_provisional`.
 - **Privacidad por diseño**: no hay analítica, publicidad ni rastreadores de terceros; las fuentes, iconos y estilos van incluidos en la extensión y no se carga código remoto. Quien administra el servidor solo puede ver un bloque cifrado ilegible. Instala siempre la versión oficial: una extensión modificada o un dispositivo desbloqueado/infectado puede exponer lo que muestre. El código de la extensión no va ofuscado para que cualquiera pueda revisarlo.
-- **API**: `POST /api/vault/auth/register|register/verify|login|login/verify|recover|password|logout`, `GET /api/vault/auth/me`, `GET|PUT|PATCH|DELETE /api/vault/vault`, `PATCH /api/vault/vault/settings`, `GET /api/vault/health`. El `PATCH /api/vault/vault` aplica solo rutas `[sección, id, f, campo]` (o `folders`) con `jsonb_set`/`#-` atómicos, valida que todo valor sea un cifrado `{iv,data}` y admite `base_updated_at` optimista (`409` → el cliente fusiona y reintenta). El servidor acepta bóvedas v3 mientras los dispositivos antiguos se migran solos a v4. CORS de `/api/vault/*` solo acepta los orígenes web permitidos y los ids de extensión de `AURAVAULT_EXTENSION_IDS`.
+- **API**: `POST /api/vault/auth/register|register/verify|login|login/verify|recover|password|logout`, `GET /api/vault/auth/me`, `GET|PUT|PATCH|DELETE /api/vault/vault`, `PATCH /api/vault/vault/settings`, `GET /api/vault/health`. El `PATCH /api/vault/vault` aplica solo rutas `[sección, id, f, campo]` (o `folders`) con `jsonb_set`/`#-` atómicos, valida que todo valor sea un cifrado `{iv,data}` y admite `base_updated_at` optimista (`409` → el cliente fusiona y reintenta). El servidor acepta bóvedas v3 mientras los dispositivos antiguos se migran solos a v4. CORS de `/api/vault/*` solo acepta los orígenes web permitidos y los ids de extensión de `ASYNCVAULT_EXTENSION_IDS`.
 - **Integridad**: el blob cifrado se autentica con AAD que incluye el identificador de la bóveda; mover el blob a otra instalación no sirve para descifrarlo. La contraseña maestra se verifica con un verificador cifrado con IV aleatorio.
 - **Aislamiento del contenido**: la tarjeta se renderiza en un Shadow DOM propio con estilos en línea en la raíz, para que las páginas no puedan alterarla ni leer sus estilos. Las sugerencias de correos (`vp:known-emails`) y de credenciales guardadas para un alta (`vp:saved-credentials`) solo devuelven resúmenes sin contraseña; la contraseña solo se descifra y se envía cuando el usuario pulsa **Rellenar** o **Usar** sobre una credencial guardada.
 - **Tipos y papelera**: cada tipo vive en su propia sección cifrada del JSONB v4 (la sección determina el tipo) y la papelera se marca con el campo cifrado `deletedAt` dentro de esa misma sección; la API no ve tipos ni secretos en claro. Las vistas de lista y papelera usan resúmenes sin secretos (`listTrash` nunca devuelve números de tarjeta, CVV, contraseñas ni archivos).
@@ -166,18 +166,18 @@ node tests/e2e.mjs
 
 # E2E con sincronización real (30 pasos): añade crear cuenta AsyncVault, subir el blob cifrado y
 # volver a iniciar sesión. Necesita la API y PostgreSQL con la base de datos de Asyncode Hub.
-AURAVAULT_TEST_URL=http://127.0.0.1:18081 node tests/e2e.mjs
+ASYNCVAULT_TEST_URL=http://127.0.0.1:18081 node tests/e2e.mjs
 
 # Integración directa extensión ↔ API (8 pruebas, sin navegador)
-AURAVAULT_TEST_URL=http://127.0.0.1:18081 node tests/cloud.test.mjs
+ASYNCVAULT_TEST_URL=http://127.0.0.1:18081 node tests/cloud.test.mjs
 ```
 
 ### Servidor de sincronización (Asyncode Hub)
 
 El backend vive en `../asyncodehub` (Rust/axum). La extensión habla con `https://hub.asyncode.cl` por defecto; la URL se puede cambiar en **Ajustes → Sincronización AsyncVault**. En el servidor hay que activar:
 
-1. Crear la base y sus tablas con `db/auravault.sql` (en Docker se aplica como `02-auravault.sql` al inicializar un volumen nuevo; si el volumen ya existe, ejecutarlo a mano con `psql` como superusuario).
-2. Definir `AURAVAULT_DATABASE_URL` (p. ej. `postgres://asyncode:<pass>@127.0.0.1:5432/AuraVault`). Si falta, el Hub arranca igual y `/api/vault/*` responde `503`.
-3. Añadir el id de la extensión a `AURAVAULT_EXTENSION_IDS` (separados por comas) para que CORS permita su `Origin: chrome-extension://<id>` solo en `/api/vault/*`.
+1. Crear la base y sus tablas con `db/asyncvault.sql` (en Docker se aplica como `02-asyncvault.sql` al inicializar un volumen nuevo; si el volumen ya existe, ejecutarlo a mano con `psql` como superusuario).
+2. Definir `ASYNCVAULT_DATABASE_URL` (p. ej. `postgres://asyncode:<pass>@127.0.0.1:5432/asyncvault`). Si falta, el Hub arranca igual y `/api/vault/*` responde `503`.
+3. Añadir el id de la extensión a `ASYNCVAULT_EXTENSION_IDS` (separados por comas) para que CORS permita su `Origin: chrome-extension://<id>` solo en `/api/vault/*`.
 
 El E2E usa por defecto un Playwright y un Chromium locales; se pueden indicar otras rutas con `PW_PATH=...` y `CHROME=...`. Con `HEADLESS=0` se ve la ventana.

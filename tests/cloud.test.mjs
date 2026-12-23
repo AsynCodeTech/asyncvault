@@ -1,16 +1,16 @@
 // Prueba de integración: extensión (lib/cloud.js + lib/vault.js) contra la API
 // real de AsyncVault en Asyncode Hub. Requiere el servidor y PostgreSQL de prueba:
-//   AURAVAULT_TEST_URL=http://127.0.0.1:18081 node tests/cloud.test.mjs
-// Sin AURAVAULT_TEST_URL se omite (las pruebas unitarias no necesitan red).
+//   ASYNCVAULT_TEST_URL=http://127.0.0.1:18081 node tests/cloud.test.mjs
+// Sin ASYNCVAULT_TEST_URL se omite (las pruebas unitarias no necesitan red).
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
-const BASE = process.env.AURAVAULT_TEST_URL || '';
+const BASE = process.env.ASYNCVAULT_TEST_URL || '';
 if (!BASE) {
-  console.log('AsyncVault · cloud (omitida: define AURAVAULT_TEST_URL)');
+  console.log('AsyncVault · cloud (omitida: define ASYNCVAULT_TEST_URL)');
   process.exit(0);
 }
 const here = path.dirname(fileURLToPath(import.meta.url));
