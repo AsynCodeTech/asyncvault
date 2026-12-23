@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>AsyncVault · Demo verificación por código</title>
+  <link rel="stylesheet" href="../styles/common.css">
+  <link rel="stylesheet" href="../styles/code-verify.css">
+  <link rel="stylesheet" href="verify-demo.css">
+</head>
+<body class="demo-body">
+  <main class="demo-wrap">
+    <section class="demo-card" aria-label="Pantalla de verificación (demo)">
+      <div class="brand demo-brand">
+        <img class="brand-mark" src="../icons/mark.svg" alt="">
+        <span class="brand-name">AsyncVault</span>
+      </div>
+      <h1>Verifica tu correo</h1>
+      <p class="lead">Enviamos un código de 6 dígitos a <strong>tu@correo.com</strong>. Escríbelo para terminar de iniciar sesión.</p>
+      <form id="demo-form" novalidate>
+        <div id="demo-code"></div>
+        <div class="demo-actions">
+          <button class="btn btn-ghost" type="button" id="demo-back">Atrás</button>
+          <button class="btn btn-primary" type="submit" id="demo-submit">Verificar</button>
+        </div>
+      </form>
+      <button class="btn btn-ghost btn-sm demo-resend" type="button" id="demo-resend">Reenviar código</button>
+    </section>
+
+    <aside class="demo-panel">
+      <h2>Simular respuesta del servidor</h2>
+      <p class="demo-hint">Escribe los 6 dígitos (o pega un código) y pulsa un botón. También puedes pulsar un botón directamente: se autocompleta el código y se envía.</p>
+      <div class="demo-sims">
+        <button class="btn demo-sim demo-sim-ok" type="button" data-sim="ok">Simular correcto</button>
+        <button class="btn demo-sim demo-sim-bad" type="button" data-sim="wrong">Simular incorrecto</button>
+      </div>
+      <div class="demo-extra">
+        <span>Otras respuestas:</span>
+        <button class="btn btn-outline btn-sm" type="button" data-sim="network">Error de red</button>
+        <button class="btn btn-outline btn-sm" type="button" data-sim="expired">Código vencido</button>
+        <button class="btn btn-outline btn-sm" type="button" data-sim="attempts">Demasiados intentos</button>
+      </div>
+      <button class="btn btn-ghost btn-sm demo-reset" type="button" id="demo-reset">Reiniciar demo</button>
+      <div class="demo-status" id="demo-status" role="status" aria-live="polite">Listo. Esperando el código…</div>
+      <ul class="demo-notes">
+        <li>Validación mínima de 800 ms; éxito y error rondan 1 s.</li>
+        <li>El código nunca se compara en el cliente: la respuesta la define el servidor.</li>
+        <li>Con «reducir movimiento» activo solo cambia el color y aparece el icono.</li>
+        <li>Máximo 3 destellos por segundo en el cortocircuito (sin estrobo).</li>
+      </ul>
+    </aside>
+  </main>
+
+  <script src="../lib/icons.js"></script>
+  <script src="../lib/code-verify.js"></script>
+  <script src="verify-demo.js"></script>
+</body>
+</html>

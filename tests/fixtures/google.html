@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>Iniciar sesión · Cuenta de Google</title>
+<style>
+ body{font-family:system-ui,sans-serif;background:#f1f3f4;margin:0;display:grid;place-items:center;min-height:100vh}
+ .box{background:#fff;border:1px solid #dadce0;border-radius:14px;padding:40px 36px;width:360px}
+ h1{font-size:22px;font-weight:500;margin:0 0 6px} p{color:#444;margin:0 0 22px;font-size:15px}
+ input{display:block;width:100%;box-sizing:border-box;padding:12px 14px;margin-bottom:14px;border:1px solid #dadce0;border-radius:8px;font-size:15px}
+ button{background:#1a73e8;color:#fff;border:0;border-radius:8px;padding:11px 22px;font-size:15px;cursor:pointer}
+</style></head><body>
+<main class="box">
+  <h1>Iniciar sesión</h1>
+  <p>Usa tu cuenta de Google</p>
+  <form id="login" action="/login" method="post">
+    <input type="email" name="identifier" id="identifier" placeholder="Correo electrónico o teléfono" autocomplete="username" required>
+    <input type="password" name="password" id="password" placeholder="Contraseña" autocomplete="current-password" required>
+    <button type="submit">Siguiente</button>
+  </form>
+</main>
+<script>
+  document.getElementById('login').addEventListener('submit', function (e) {
+    e.preventDefault();
+    document.title = 'Bienvenido, ' + (document.getElementById('identifier').value || 'invitado');
+    document.querySelector('.box').innerHTML = '<h1>¡Hola de nuevo!</h1><p>Has iniciado sesión correctamente (demo local).</p>';
+  });
+</script>
+</body></html>

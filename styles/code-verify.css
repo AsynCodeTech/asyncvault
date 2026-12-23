@@ -1,0 +1,209 @@
+/* ============================================================
+   AsyncVault · verificación por código de 6 dígitos
+   Componente reutilizable (popup, gate del panel y Ajustes).
+   Solo transform/opacity para el movimiento; colores y trazo SVG
+   para los estados. Respeta prefers-reduced-motion.
+   ============================================================ */
+
+@keyframes cv-pop {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(.32); }
+  68% { opacity: 1; transform: translate(-50%, -50%) scale(1.08); }
+  100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+@keyframes cv-draw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+/* Tres destellos como máximo por error (picos ~3 %, ~39 % y ~75 % de 720 ms):
+   nunca más de 3 por segundo, sin estrobo. */
+@keyframes cv-spark {
+  0%, 100% { opacity: 0; }
+  3%, 9% { opacity: 1; }
+  14%, 36% { opacity: 0; }
+  39%, 45% { opacity: 1; }
+  50%, 72% { opacity: 0; }
+  75%, 81% { opacity: 1; }
+  88%, 100% { opacity: 0; }
+}
+@keyframes cv-caret {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.cv {
+  --cv-gap: 8px;
+  --cv-h: 50px;
+  --cv-radius: 12px;
+  --cv-circle: 54px;
+  width: 100%;
+  font-family: var(--font-body);
+}
+.cv-stage { position: relative; width: 100%; }
+.cv-boxes {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--cv-gap);
+}
+.cv-box {
+  position: relative;
+  height: var(--cv-h);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--cv-radius);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: var(--sh-sm);
+  transition: border-color .16s ease, background-color .16s ease, color .16s ease, box-shadow .16s ease;
+  will-change: transform, opacity;
+}
+.cv-digit {
+  display: block;
+  transform-origin: 50% 60%;
+  will-change: transform, opacity;
+}
+
+/* Foco: misma pista visual que .input:focus, en la casilla activa. */
+.cv.is-focused .cv-box.is-active {
+  border-color: var(--focus-border);
+  background: rgba(255, 255, 255, .96);
+  box-shadow: 0 0 0 4px var(--focus-halo);
+}
+.cv.is-focused .cv-box.is-active::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2px;
+  height: 24px;
+  margin: -12px 0 0 -1px;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: cv-caret 1.05s steps(1, end) infinite;
+}
+
+/* Entrada real (transparente) sobre las casillas: teclado, pegado y autollenado OTP. */
+.cv-input {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  font-size: 16px;
+  cursor: text;
+}
+.cv-input:focus { outline: none; box-shadow: none; }
+.cv.is-busy .cv-input { cursor: default; pointer-events: none; }
+
+/* Validando: las casillas neutrales; en movimiento reducido solo cambia el color. */
+.cv[data-state="validating"] .cv-box { border-color: var(--focus-border); }
+
+/* Correcto: convergen, se funden en el círculo verde y se dibuja el check. */
+.cv[data-state="success"] .cv-box {
+  border-color: rgba(47, 181, 191, .65);
+  background: var(--mint-50);
+  color: var(--teal-text);
+  box-shadow: 0 0 0 3px rgba(47, 181, 191, .08);
+}
+.cv-merge {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--cv-circle);
+  height: var(--cv-circle);
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(.32);
+  overflow: visible;
+  color: var(--ok);
+  pointer-events: none;
+  filter: drop-shadow(0 6px 14px rgba(47, 181, 191, .38));
+}
+.cv-merge circle { fill: currentColor; }
+.cv-check-path {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+.cv[data-state="success"] .cv-merge { animation: cv-pop .34s cubic-bezier(.2, .8, .2, 1) .22s both; }
+.cv[data-state="success"] .cv-check-path { animation: cv-draw .32s cubic-bezier(.2, .8, .2, 1) .42s both; }
+
+/* Incorrecto: rojo, chispas entre casillas y retorno sin fundirse. */
+.cv[data-state="error"] .cv-box {
+  border-color: rgba(229, 72, 61, .72);
+  background: var(--rose-50);
+  color: var(--bad-text);
+  box-shadow: 0 0 0 3px rgba(229, 72, 61, .08);
+}
+.cv-sparks {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.cv-bolt {
+  fill: none;
+  stroke: var(--gold);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  filter: drop-shadow(0 0 3px rgba(245, 192, 74, .95)) drop-shadow(0 0 5px rgba(229, 72, 61, .7));
+  animation: cv-spark 720ms linear both;
+  animation-delay: var(--cv-bolt-delay, 0ms);
+}
+
+/* Mensaje (misma tipografía/tono que la app). */
+.cv-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-height: 17px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.cv-msg .app-icon { flex: none; margin-top: 1px; }
+.cv-msg[data-tone="error"] { color: var(--rose-700); }
+.cv-msg[data-tone="warn"] { color: var(--amber-700); }
+.cv-msg[data-tone="ok"] { color: var(--teal-text); }
+
+@media (prefers-reduced-motion: reduce) {
+  .cv-box {
+    animation: none !important;
+    transition: border-color .16s ease, background-color .16s ease, color .16s ease, box-shadow .16s ease;
+  }
+  .cv-digit { transform: none !important; opacity: 1 !important; }
+  .cv-box, .cv.is-focused .cv-box.is-active, .cv[data-state="error"] .cv-box { transform: none !important; }
+  .cv.is-focused .cv-box.is-active::after { animation: none; opacity: 1; }
+  .cv-sparks { display: none; }
+  .cv-merge { animation: none !important; transition: opacity .16s ease; }
+  .cv[data-state="success"] .cv-merge {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  .cv[data-state="success"] .cv-check-path {
+    stroke-dashoffset: 0;
+    animation: none !important;
+  }
+}

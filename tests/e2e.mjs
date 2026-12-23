@@ -1,0 +1,1419 @@
+// Prueba E2E de la extensión en Chromium con Playwright (carga la extensión real).
+// Ejecutar: node tests/e2e.mjs
+// Variables: PW_PATH (ruta a playwright), CHROME (binario de Chromium), HEADLESS=0 para verlo.
+import { createRequire } from 'node:module';
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const ext = path.resolve(here, '..');
+const fixtures = path.join(here, 'fixtures');
+const shots = path.join(here, 'shots');
+const PW = process.env.PW_PATH || '/home/feardoom/.npm/_npx/e41f203b7505f1fb/node_modules/playwright';
+const CHROME = process.env.CHROME || '/home/feardoom/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome';
+const require = createRequire(import.meta.url);
+const { chromium } = require(PW);
+const MASTER = 'caballo-correcto-grapa';
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2' };
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const file = path.join(fixtures, path.normalize(u.pathname).replace(/^\/+/, '') || 'google.html');
+  try {
+    const body = await readFile(file);
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+    res.end(body);
+  } catch { res.writeHead(404); res.end('no'); }
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const BASE = `http://127.0.0.1:${server.address().port}`;
+
+const userDir = await (await import('node:fs/promises')).mkdtemp(path.join(os.tmpdir(), 'vp-e2e-'));
+const headless = process.env.HEADLESS !== '0';
+const context = await chromium.launchPersistentContext(userDir, {
+  channel: 'chromium',
+  headless,
+  executablePath: CHROME,
+  args: [
+    `--disable-extensions-except=${ext}`,
+    `--load-extension=${ext}`,
+    '--no-sandbox',
+    '--window-size=1280,860',
+  ],
+  ignoreDefaultArgs: ['--disable-extensions'],
+  viewport: { width: 1280, height: 860 },
+});
+
+let passed = 0, failed = 0;
+const errors = [];
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✓', name); }
+  catch (e) { failed++; console.error('  ✗', name, '\n', e && e.stack || e); if (errors.length) console.error('    errores de página:', errors.join('\n')); }
+}
+const shot = async (page, name) => { await page.screenshot({ path: path.join(shots, name + '.png') }); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let sw = context.serviceWorkers()[0];
+if (!sw) sw = await context.waitForEvent('serviceworker', { timeout: 15000 });
+const extId = sw.url().split('/')[2];
+console.log('Extensión:', extId, '· SW:', sw.url());
+
+context.on('weberror', (e) => errors.push('pageerror: ' + (e.error() && e.error().stack || e.error())));
+
+/* ---------------- onboarding ---------------- */
+let welcome;
+const pages0 = context.pages();
+await sleep(1200);
+welcome = context.pages().find((p) => p.url().includes('welcome.html'));
+if (!welcome) {
+  // A veces onInstalled tarda en abrir la pestaña
+  await sleep(1500);
+  welcome = context.pages().find((p) => p.url().includes('welcome.html'));
+}
+await step('onInstalled abre welcome.html', async () => {
+  assert.ok(welcome, 'welcome.html debería estar abierta: ' + context.pages().map((p) => p.url()).join(', '));
+  await welcome.waitForSelector('.welcome-cta .btn-primary');
+  await welcome.click('.welcome-privacy summary');
+  await sleep(150);
+  assert.match(await welcome.textContent('.welcome-privacy'), /Ni el servidor ni el desarrollador pueden leer/);
+  await shot(welcome, '01-welcome');
+});
+
+/* ---------------- panel: configuración ---------------- */
+const panel = await context.newPage();
+panel.on('console', (m) => { if (m.type() === 'error') console.error('    [panel console]', m.text()); });
+panel.on('pageerror', (e) => errors.push('panel: ' + e.stack));
+await panel.setViewportSize({ width: 1280, height: 860 });
+await panel.goto(`chrome-extension://${extId}/panel.html`);
+async function chooseCreateGate() {
+  // «Crear cuenta nueva» ahora crea cuenta en la nube (con código al correo);
+  // las pruebas que no usan servidor eligen la bóveda solo local.
+  const local = panel.locator('.gate-card [data-act="gate-choose-local"]');
+  if (await local.count()) {
+    await local.click();
+    await panel.waitForSelector('#gate-name', { timeout: 10000 });
+    return;
+  }
+  if (!(await panel.locator('.gate-card [data-act="gate-choose-create"]').count())) return;
+  await panel.click('[data-act="gate-choose-create"]');
+  await panel.waitForSelector('#gate-name', { timeout: 10000 });
+}
+await step('panel abre en el asistente de creación', async () => {
+  await panel.waitForSelector('.gate-card h1');
+  assert.match(await panel.textContent('.gate-card h1'), /¿Ya tienes cuenta\?/);
+  await chooseCreateGate();
+  assert.match(await panel.textContent('.gate-card h1'), /Tu bóveda empieza aquí/);
+  await shot(panel, '02-panel-setup-1');
+});
+await step('asistente: paso 1 (nombre), paso 2 (maestra + pista), paso 3 (confirmar)', async () => {
+  await panel.fill('#gate-name', 'Ada Lovelace');
+  await panel.fill('#gate-email', 'ada@example.com');
+  await panel.click('#gate-form button[type=submit]');
+  await panel.waitForSelector('#gate-pass');
+  await panel.fill('#gate-pass', MASTER);
+  await panel.fill('#gate-hint', 'el caballo de la grapa');
+  await shot(panel, '03-panel-setup-2');
+  await panel.click('#gate-form button[type=submit]');
+  await panel.waitForSelector('#gate-pass2');
+  await panel.fill('#gate-pass2', MASTER);
+  await panel.click('#gate-form button[type=submit]');
+  await panel.waitForSelector('.shell .side');
+  await panel.waitForSelector('.topbar h1');
+  await sleep(300);
+  await shot(panel, '04-panel-home-vacia');
+});
+
+/* ---------------- pestaña web de prueba + login ---------------- */
+const site = await context.newPage();
+site.on('pageerror', (e) => errors.push('site: ' + e.stack));
+await site.setViewportSize({ width: 1100, height: 760 });
+await site.goto(`${BASE}/google.html`);
+await step('content script inyecta la tarjeta al enfocar el campo de contraseña (bóveda vacía)', async () => {
+  await site.click('#password');
+  await site.waitForFunction(() => {
+    const h = document.getElementById('vp-root');
+    return h && h.shadowRoot && h.shadowRoot.querySelector('.vp-card');
+  }, null, { timeout: 8000 });
+  await sleep(400);
+  await shot(site, '05-site-card-vacia');
+});
+
+/* ---------------- guardar contraseña para el sitio desde el panel ---------------- */
+await step('el panel muestra el sitio activo y guarda una credencial con el editor', async () => {
+  await panel.bringToFront();
+  await panel.waitForSelector('.av-site-card .av-site-domain');
+  await panel.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await sleep(600);
+  assert.match(await panel.textContent('.av-site-card'), new RegExp(`127\\.0\\.0\\.1:${new URL(BASE).port}`));
+  await shot(panel, '06-panel-home-con-sitio');
+  await panel.click('[data-act="new-for-site"]');
+  await panel.waitForSelector('dialog.dlg #entry-form');
+  const dlg = panel.locator('dialog.dlg');
+  const title = await dlg.locator('input[name=title]').inputValue();
+  // baseName del host local con puerto (127.0.0.1:PUERTO)
+  assert.equal(title, `127.0.0.1:${new URL(BASE).port}`);
+  await dlg.locator('input[name=username]').fill('ada@gmail.com');
+  await dlg.locator('#entry-password').fill('S3creta-Google-77!');
+  await sleep(350);
+  await shot(panel, '07-panel-editor');
+  await dlg.locator('button[type=submit]').click();
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await sleep(400);
+  assert.match(await panel.textContent('.av-site-card'), /ada@gmail\.com/);
+  await shot(panel, '08-panel-home-con-credencial');
+});
+
+/* ---------------- tarjeta en la web: muestra la credencial y rellena ---------------- */
+await step('en google.html, al enfocar la contraseña aparece la tarjeta con la credencial del sitio', async () => {
+  await site.bringToFront();
+  await site.click('#identifier');
+  await sleep(300);
+  await site.fill('#identifier', '');
+  await site.click('#password');
+  await site.waitForFunction(() => {
+    const h = document.getElementById('vp-root');
+    const c = h && h.shadowRoot && h.shadowRoot.querySelector('.vp-card');
+    return c && /ada@gmail\.com/.test(c.textContent || '');
+  }, null, { timeout: 8000 });
+  await sleep(350);
+  const cardText = await site.evaluate(() => document.getElementById('vp-root').shadowRoot.querySelector('.vp-card').textContent);
+  assert.ok(!cardText.includes('S3creta-Google-77!'), 'la tarjeta no debe recibir la contraseña antes de pulsar Rellenar');
+  await shot(site, '09-site-card-con-credencial');
+});
+await step('pulsar «Rellenar» en la tarjeta rellena usuario y contraseña', async () => {
+  const filled = await site.evaluate(() => {
+    const root = document.getElementById('vp-root').shadowRoot;
+    const btn = root.querySelector('.vp-card .vp-item');
+    if (!btn) return 'sin botón: ' + [...root.querySelectorAll('.vp-card button')].map((b) => b.textContent).join('|');
+    btn.click();
+    return '';
+  });
+  assert.equal(filled, '');
+  await site.waitForFunction(() => document.getElementById('identifier').value === 'ada@gmail.com' && document.getElementById('password').value === 'S3creta-Google-77!', null, { timeout: 5000 });
+  await sleep(300);
+  await shot(site, '10-site-rellenado');
+});
+await step('enviar el formulario inicia sesión', async () => {
+  await site.click('#login button[type=submit]');
+  await sleep(300);
+  assert.equal(await site.textContent('h1'), '¡Hola de nuevo!');
+});
+await step('registro.html: sugiere los correos guardados y rellena el campo al pulsar', async () => {
+  await site.goto(`${BASE}/registro.html`);
+  await site.click('input[type="email"]');
+  await site.waitForFunction(() => {
+    const h = document.getElementById('vp-root');
+    const c = h && h.shadowRoot && h.shadowRoot.querySelector('.vp-card.vp-card-emails');
+    const txt = (c && c.textContent) || '';
+    return /ada@gmail\.com/.test(txt);
+  }, null, { timeout: 8000 });
+  await sleep(250);
+  await shot(site, '15-registro-correos');
+  const txt = await site.evaluate(() => document.getElementById('vp-root').shadowRoot.querySelector('.vp-card').textContent);
+  assert.ok(!/S3creta-Google-77!/.test(txt), 'la tarjeta de correos no debe mostrar contraseñas');
+  const picked = await site.evaluate(() => {
+    const sh = document.getElementById('vp-root').shadowRoot;
+    const b = [...sh.querySelectorAll('.vp-email-item')].find((x) => x.dataset.email === 'ada@gmail.com');
+    if (!b) return false;
+    b.click();
+    return true;
+  });
+  assert.equal(picked, true);
+  await sleep(300);
+  assert.equal(await site.inputValue('input[type="email"]'), 'ada@gmail.com');
+});
+await step('registro.html: la contraseña sugerida cumple las reglas (mínimo 8) y rellena ambas', async () => {
+  await site.click('#new_password');
+  await site.waitForFunction(() => {
+    const h = document.getElementById('vp-root');
+    const c = h && h.shadowRoot && h.shadowRoot.querySelector('.vp-card-signup');
+    return !!(c && c.querySelector('[data-act="gen-use"]'));
+  }, null, { timeout: 8000 });
+  await sleep(250);
+  const suggested = await site.evaluate(() => document.getElementById('vp-root').shadowRoot.querySelector('.vp-gen-value').textContent.trim());
+  assert.equal(suggested.length, 8, 'mínimo 8 → longitud 8');
+  assert.match(suggested, /^[A-Za-z0-9]{8}$/, 'sin símbolos y dentro del rango 8-20');
+  assert.match(suggested, /[A-Z]/);
+  assert.match(suggested, /[a-z]/);
+  assert.match(suggested, /[0-9]/);
+  const cardText = await site.evaluate(() => document.getElementById('vp-root').shadowRoot.querySelector('.vp-card').textContent);
+  assert.ok(/O usa una contraseña guardada/.test(cardText) && /ada@gmail\.com/.test(cardText), 'ofrece también contraseñas guardadas');
+  assert.ok(!/S3creta-Google-77!/.test(cardText), 'no muestra las contraseñas guardadas antes de usarlas');
+  await shot(site, '16-registro-contrasena-sugerida');
+  await site.evaluate(() => document.getElementById('vp-root').shadowRoot.querySelector('[data-act="gen-regen"]').click());
+  await sleep(250);
+  const regen = await site.evaluate(() => document.getElementById('vp-root').shadowRoot.querySelector('.vp-gen-value').textContent.trim());
+  assert.notEqual(regen, suggested);
+  assert.equal(regen.length, 8);
+  assert.match(regen, /^[A-Za-z0-9]{8}$/);
+  await site.evaluate(() => document.getElementById('vp-root').shadowRoot.querySelector('[data-act="gen-use"]').click());
+  await sleep(350);
+  const vals = await site.evaluate(() => ({ a: document.getElementById('new_password').value, b: document.getElementById('new_password2').value, ok1: document.getElementById('new_password').checkValidity(), ok2: document.getElementById('new_password2').checkValidity() }));
+  assert.equal(vals.a.length, 8);
+  assert.equal(vals.b, vals.a, 'rellena también la confirmación');
+  assert.equal(vals.ok1, true, 'la sugerencia debe pasar la validación HTML del campo');
+  assert.equal(vals.ok2, true);
+  await shot(site, '17-registro-rellenado');
+  // También ofrece una contraseña ya guardada y la rellena en ambos campos.
+  const usedSaved = await site.evaluate(() => {
+    const sh = document.getElementById('vp-root').shadowRoot;
+    const b = [...sh.querySelectorAll('.vp-card-signup .vp-item[data-tid]')].find((x) => /ada@gmail\.com/.test(x.textContent || ''));
+    if (!b) return false;
+    b.click();
+    return true;
+  });
+  assert.equal(usedSaved, true);
+  await sleep(450);
+  const savedVals = await site.evaluate(() => ({ a: document.getElementById('new_password').value, b: document.getElementById('new_password2').value }));
+  assert.equal(savedVals.a, 'S3creta-Google-77!');
+  assert.equal(savedVals.b, 'S3creta-Google-77!');
+});
+await step('todos.html (sin login) no muestra tarjeta', async () => {
+  await site.goto(`${BASE}/todos.html`);
+  await sleep(600);
+  const has = await site.evaluate(() => !!document.getElementById('vp-root'));
+  // el host puede existir, pero sin tarjeta
+  const card = await site.evaluate(() => { const h = document.getElementById('vp-root'); return !!(h && h.shadowRoot && h.shadowRoot.querySelector('.vp-card')); });
+  assert.equal(card, false);
+});
+
+/* ---------------- popup (como página, 380 × 560, app Contraseñas iOS 18) ---------------- */
+const popPage = () => context.pages().find((p) => p.url().includes('popup.html'));
+const popMsg = (p, m) => p.evaluate((x) => new Promise((res) => chrome.runtime.sendMessage(x, res)), m);
+const openPopup = async () => {
+  const pop = await context.newPage();
+  pop.on('pageerror', (e) => errors.push('popup: ' + e.stack));
+  await pop.setViewportSize({ width: 380, height: 560 });
+  await pop.goto(`chrome-extension://${extId}/popup.html`);
+  await pop.waitForSelector('.screen', { timeout: 8000 });
+  await pop.waitForSelector('.vault-main-screen, .lock-screen, .setup-screen', { timeout: 8000 }).catch(() => {});
+  await sleep(420);
+  return pop;
+};
+
+await step('popup: Inicio (380×560, header 48, hero, buscador, 2×2 azulejos, recientes, footer 36)', async () => {
+  const pop = await openPopup();
+  await pop.waitForSelector('.vault-main-screen');
+  await shot(pop, '11-popup-inicio');
+  const m = await pop.evaluate(() => {
+    const r = (sel) => { const el = document.querySelector(sel); if (!el) return null; const b = el.getBoundingClientRect(); return { w: b.width, h: b.height, x: b.x, y: b.y, bottom: b.bottom, right: b.right }; };
+    const cs = getComputedStyle(document.body);
+    const tiles = [...document.querySelectorAll('.tile')];
+    const tileBlueIcon = document.querySelector('.tile-blue .tile-icon');
+    const card = document.querySelector('.hero-card');
+    const search = document.querySelector('.home-search');
+    const head = document.querySelector('.home-head');
+    const foot = document.querySelector('.vault-foot');
+    return {
+      w: Math.round(document.body.getBoundingClientRect().width), h: Math.round(document.body.getBoundingClientRect().height),
+      innerW: innerWidth, innerH: innerHeight, docOverflowX: document.documentElement.scrollWidth - innerWidth, docOverflowY: document.documentElement.scrollHeight - innerHeight,
+      screen: document.querySelector('.screen')?.dataset.screen,
+      bg: cs.backgroundColor, fs: cs.fontSize, ff: cs.fontFamily,
+      head: r('.home-head'), headPos: getComputedStyle(head).position, headBlur: getComputedStyle(head).backdropFilter || getComputedStyle(head).webkitBackdropFilter,
+      brandMark: r('.home-head .brand-mark'), brandName: document.querySelector('.home-head .brand-name')?.textContent,
+      addCircle: r('.add-circle'), addRadius: getComputedStyle(document.querySelector('.add-circle')).borderRadius,
+      addBg: getComputedStyle(document.querySelector('.add-circle')).backgroundColor,
+      menuAria: document.querySelector('.menu-dots')?.getAttribute('aria-label'),
+      heroRadius: card ? getComputedStyle(card).borderRadius : null, heroCardBg: card ? getComputedStyle(card).backgroundColor : null,
+      heroText: card ? card.textContent.replace(/\s+/g, ' ').trim() : '',
+      heroDomainEllipsis: card && card.querySelector('.hero-domain') ? getComputedStyle(card.querySelector('.hero-domain')).textOverflow : null,
+      searchH: search ? search.getBoundingClientRect().height : 0, searchBg: search ? getComputedStyle(search).backgroundColor : null,
+      searchPlaceholder: document.querySelector('#home-search')?.placeholder,
+      tiles: tiles.length, tileH: tiles[0] ? tiles[0].getBoundingClientRect().height : 0,
+      tileRadius: tiles[0] ? getComputedStyle(tiles[0]).borderRadius : null,
+      tileNames: tiles.map((t) => t.querySelector('.tile-name')?.textContent),
+      tileCounts: tiles.map((t) => t.querySelector('.tile-count')?.textContent),
+      tileBlueIconBg: tileBlueIcon ? getComputedStyle(tileBlueIcon).backgroundColor : null,
+      tileIconW: tileBlueIcon ? tileBlueIcon.getBoundingClientRect().width : 0,
+      recTitle: document.querySelector('.home-sec h2')?.textContent,
+      recRows: document.querySelectorAll('.home-recent .item').length,
+      foot: r('.vault-foot'), footPos: foot ? getComputedStyle(foot).position : null,
+      footText: foot ? foot.textContent.replace(/\s+/g, ' ').trim() : '',
+      manageColor: document.querySelector('.foot-manage') ? getComputedStyle(document.querySelector('.foot-manage')).color : null,
+    };
+  });
+  assert.equal(m.w, 380, 'ancho fijo 380px'); assert.equal(m.h, 560, 'alto fijo 560px');
+  assert.equal(m.innerW, 380); assert.equal(m.innerH, 560);
+  assert.ok(m.docOverflowX <= 0 && m.docOverflowY <= 0, 'sin scroll de documento: ' + JSON.stringify(m));
+  assert.equal(m.screen, 'home');
+  assert.equal(m.bg, 'rgb(242, 242, 247)', 'fondo claro #f2f2f7');
+  assert.equal(m.fs, '14px', 'base 14px');
+  assert.match(m.ff, /SF Pro|Inter|system-ui|-apple-system/);
+  assert.ok(Math.abs(m.head.h - 48) < 0.5, 'header 48px: ' + m.head.h);
+  assert.equal(m.headPos, 'sticky');
+  assert.match(m.headBlur, /blur/);
+  assert.equal(m.brandMark.w, 26, 'logo 26px');
+  assert.equal(m.brandName, 'AsyncVault');
+  assert.equal(m.addCircle.w, 32); assert.equal(m.addRadius, '50%');
+  assert.equal(m.addBg, 'rgb(0, 122, 255)', 'botón + azul');
+  assert.equal(m.menuAria, 'Más opciones');
+  assert.equal(m.heroRadius, '12px', 'tarjeta hero radio 12px');
+  assert.equal(m.heroCardBg, 'rgb(255, 255, 255)');
+  assert.match(m.heroText, /Sitio actual|127\.0\.0\.1|localhost/);
+  assert.equal(m.heroDomainEllipsis, 'ellipsis');
+  assert.equal(m.searchH, 36, 'buscador 36px');
+  assert.equal(m.searchBg, 'rgba(118, 118, 128, 0.12)', 'buscador fill iOS');
+  assert.equal(m.searchPlaceholder, 'Buscar');
+  assert.equal(m.tiles, 4, 'cuadrícula 2×2');
+  assert.ok(Math.abs(m.tileH - 72) < 0.5, 'azulejo 72px: ' + m.tileH);
+  assert.equal(m.tileRadius, '12px');
+  assert.deepEqual(m.tileNames, ['Todas', 'Contraseñas', 'Seguridad', 'Recientes']);
+  assert.equal(m.tileCounts[0], '1', 'contador Todas = 1');
+  assert.equal(m.tileCounts[1], '1', 'contador Contraseñas = 1');
+  assert.equal(m.tileCounts[2], '0', 'contador Seguridad (problemas) = 0');
+  assert.equal(m.tileCounts[3], '1', 'contador Recientes = 1');
+  assert.equal(m.tileBlueIconBg, 'rgb(0, 122, 255)');
+  assert.equal(m.tileIconW, 28, 'icono de azulejo en círculo de 28px');
+  assert.equal(m.recTitle, 'Usadas recientemente');
+  assert.ok(m.recRows >= 1 && m.recRows <= 4, 'recientes 1–4 filas: ' + m.recRows);
+  assert.ok(Math.abs(m.foot.h - 36) < 0.5, 'footer 36px: ' + m.foot.h);
+  assert.equal(m.footPos, 'sticky');
+  assert.ok(Math.abs(m.foot.bottom - 560) < 1, 'footer pegado al fondo');
+  assert.match(m.footText, /Cifrado en tu dispositivo/);
+  assert.match(m.footText, /Gestionar/);
+  assert.equal(m.manageColor, 'rgb(0, 122, 255)', 'Gestionar en azul');
+});
+
+await step('popup: Inicio → Lista → Detalle → Volver; copiar al tocar con toast; ojo; modo oscuro; búsqueda', async () => {
+  const pop = popPage();
+  assert.ok(pop, 'el popup debe seguir abierto');
+  await pop.bringToFront();
+  // Todas → lista
+  await pop.locator('.tile[data-cat="all"]').click();
+  await pop.waitForSelector('.vault-list-screen');
+  await sleep(420);
+  await shot(pop, '11a-popup-lista');
+  const listM = await pop.evaluate(() => {
+    const r = (el) => { const b = el.getBoundingClientRect(); return { w: b.width, h: b.height }; };
+    const row = document.querySelector('#vault-list .item');
+    const title = document.querySelector('.list-title');
+    const back = document.querySelector('.nav-back');
+    const search = document.querySelector('.list-search input');
+    const group = document.querySelector('.list-group');
+    return {
+      screen: document.querySelector('.screen')?.dataset.screen,
+      title: title?.textContent, titleFs: title ? getComputedStyle(title).fontSize : null, titleFw: title ? getComputedStyle(title).fontWeight : null,
+      backText: back?.textContent.trim(), backColor: back ? getComputedStyle(back).color : null,
+      searchH: search ? search.getBoundingClientRect().height : 0,
+      rows: document.querySelectorAll('#vault-list .item').length,
+      rowH: row ? row.getBoundingClientRect().height : 0,
+      avatar: row?.querySelector('.site-icon') ? r(row.querySelector('.site-icon')).w : 0,
+      rowTitleFs: row?.querySelector('.item-title') ? getComputedStyle(row.querySelector('.item-title')).fontSize : null,
+      rowSubFs: row?.querySelector('.item-sub') ? getComputedStyle(row.querySelector('.item-sub')).fontSize : null,
+      rowText: row ? row.textContent.replace(/\s+/g, ' ').trim() : '',
+      groupRadius: group ? getComputedStyle(group).borderRadius : null,
+      letter: document.querySelector('.sec-letter')?.textContent.trim(),
+      searchPos: document.querySelector('.list-top') ? getComputedStyle(document.querySelector('.list-top')).position : null,
+    };
+  });
+  assert.equal(listM.screen, 'list');
+  assert.equal(listM.title, 'Todas', 'título grande «Todas»');
+  assert.equal(listM.titleFs, '28px'); assert.ok(Number(listM.titleFw) >= 700, 'título bold');
+  assert.match(listM.backText, /Inicio/); assert.equal(listM.backColor, 'rgb(0, 122, 255)');
+  assert.equal(listM.searchH, 36);
+  assert.equal(listM.rows, 1, 'la lista muestra la entrada existente');
+  assert.ok(Math.abs(listM.rowH - 56) < 0.5, 'fila 56px: ' + listM.rowH);
+  assert.equal(listM.avatar, 36, 'avatar 36px');
+  assert.equal(listM.rowTitleFs, '15px'); assert.equal(listM.rowSubFs, '12px');
+  assert.match(listM.rowText, /127\.0\.0\.1.*ada@gmail\.com/, 'fila con dominio y usuario: ' + listM.rowText);
+  assert.equal(listM.groupRadius, '12px');
+  assert.ok(listM.letter && listM.letter.length === 1, 'letra de sección: ' + listM.letter);
+  assert.equal(listM.searchPos, 'sticky', 'cabecera/buscador sticky');
+
+  // Detalle (push, nunca expandido en la lista)
+  await pop.locator('#vault-list .item').first().click();
+  await pop.waitForSelector('.vault-detail');
+  await pop.waitForSelector('.pv-pass');
+  await sleep(420);
+  assert.equal(await pop.locator('#vault-list').count(), 0, 'el detalle es pantalla aparte');
+  const det = await pop.evaluate(() => {
+    const q = (s) => document.querySelector(s);
+    const cs = (s) => getComputedStyle(q(s));
+    const r = (s) => q(s).getBoundingClientRect();
+    return {
+      screen: q('.screen')?.dataset.screen,
+      back: q('.detail-back')?.textContent.trim(), edit: q('.detail-edit-btn')?.textContent.trim(),
+      editColor: cs('.detail-edit-btn').color,
+      avatar: r('.detail-avatar .site-icon').width,
+      domain: q('.detail-domain')?.textContent, domainFs: cs('.detail-domain').fontSize, domainFw: cs('.detail-domain').fontWeight,
+      status: q('.detail-status')?.textContent.trim(), statusColor: cs('.detail-status').color,
+      labels: [...document.querySelectorAll('.df-label')].map((x) => x.textContent.trim()),
+      labelFs: cs('.df-label').fontSize, valueFs: cs('.df-value').fontSize,
+      primary: q('.detail-primary')?.textContent.trim(), primaryH: r('.detail-primary').height, primaryBg: cs('.detail-primary').backgroundColor,
+      deleteText: q('.detail-delete')?.textContent.trim(), deleteColor: cs('.detail-delete').color,
+      meter: !!q('.detail-meter .strength'), updated: q('.detail-updated')?.textContent.trim(),
+      eyeAria: q('[data-act="toggle-reveal"]')?.getAttribute('aria-label'),
+    };
+  });
+  assert.equal(det.screen, 'detail');
+  assert.equal(det.back, '‹ Atrás'); assert.equal(det.edit, 'Editar');
+  assert.equal(det.editColor, 'rgb(0, 122, 255)');
+  assert.equal(det.avatar, 64, 'avatar de detalle 64px');
+  assert.match(det.domain, /^127\.0\.0\.1(:\d+)?$/, 'dominio como nombre: ' + det.domain);
+  assert.equal(det.domainFs, '20px'); assert.ok(Number(det.domainFw) >= 700);
+  assert.match(det.status, /Segura/); assert.equal(det.statusColor, 'rgb(36, 138, 61)', 'estado seguro en verde');
+  assert.deepEqual(det.labels, ['Usuario', 'Contraseña', 'Sitio web']);
+  assert.equal(det.labelFs, '12px'); assert.equal(det.valueFs, '15px');
+  assert.match(det.primary, /Rellenar en la web/);
+  assert.equal(det.primaryH, 40, 'primario 40px'); assert.equal(det.primaryBg, 'rgb(0, 122, 255)');
+  assert.match(det.deleteText, /Eliminar contraseña/); assert.equal(det.deleteColor, 'rgb(215, 0, 21)', 'eliminar en rojo');
+  assert.ok(det.meter, 'medidor de seguridad'); assert.match(det.updated, /^Modificada el /);
+  assert.equal(det.eyeAria, 'Mostrar contraseña');
+  await shot(pop, '11b-popup-detalle');
+
+  // Ojo: muestra y oculta la contraseña
+  assert.match(await pop.locator('.pv-pass').textContent(), /^•+$/);
+  await pop.locator('[data-act="toggle-reveal"]').click();
+  await sleep(120);
+  assert.equal(await pop.locator('.pv-pass').textContent(), 'S3creta-Google-77!');
+  assert.equal(await pop.locator('[data-act="toggle-reveal"]').getAttribute('aria-label'), 'Ocultar contraseña');
+  await pop.locator('[data-act="toggle-reveal"]').click();
+  await sleep(120);
+  assert.match(await pop.locator('.pv-pass').textContent(), /^•+$/);
+  assert.equal(await pop.locator('[data-act="toggle-reveal"]').getAttribute('aria-label'), 'Mostrar contraseña');
+
+  // Tocar un valor copia: toast flotante «Copiado» (1,4 s) + flash del campo, sin botones de copiar por línea
+  assert.equal(await pop.locator('.detail-field [data-act="copy-pass"], .detail-field [data-act="copy-user"]').count(), 0, 'sin botones de copiar por línea');
+  await pop.locator('.df-copy[data-field="username"]').click();
+  await pop.waitForSelector('.copy-toast.show', { timeout: 2000 });
+  await pop.waitForSelector('.df-copy.flash', { timeout: 1000 });
+  assert.equal(await pop.locator('.copy-toast').textContent(), 'Copiado');
+  const toastCs = await pop.evaluate(() => { const t = document.querySelector('.copy-toast'); const c = getComputedStyle(t); const b = t.getBoundingClientRect(); return { pos: c.position, blur: c.backdropFilter || c.webkitBackdropFilter, radius: c.borderRadius, bottom: innerHeight - b.bottom }; });
+  assert.equal(toastCs.pos, 'fixed'); assert.match(toastCs.blur, /blur/); assert.ok(toastCs.bottom < 80, 'toast flotante inferior: ' + toastCs.bottom);
+  await shot(pop, '11b-popup-copiado');
+  await sleep(1550);
+  assert.equal(await pop.locator('.copy-toast.show').count(), 0, 'el toast se desvanece tras 1,4 s');
+  assert.equal(await pop.locator('.df-copy.flash').count(), 0, 'el flash del campo termina');
+  // Copiar contraseña (también oculta) y el sitio web
+  await pop.locator('.df-copy[data-field="password"]').click();
+  await pop.waitForSelector('.copy-toast.show', { timeout: 2000 });
+  await pop.locator('.df-copy[data-field="url"]').click();
+  await pop.waitForSelector('.copy-toast.show', { timeout: 2000 });
+
+  // Confirmación inline de borrado (sin alert): aparece y se cancela
+  await pop.locator('[data-act="delete-entry"]').click();
+  await pop.waitForSelector('.delete-confirm');
+  assert.match(await pop.locator('.delete-confirm').textContent(), /¿Eliminar esta contraseña\?[\s\S]*papelera[\s\S]*Cancelar[\s\S]*Eliminar/);
+  await shot(pop, '11b-popup-eliminar-confirmar');
+  await pop.locator('[data-act="delete-cancel"]').click();
+  await pop.waitForSelector('.delete-confirm', { state: 'detached' });
+
+  // Modo oscuro en detalle
+  await pop.emulateMedia({ colorScheme: 'dark' });
+  await sleep(350);
+  const darkDet = await pop.evaluate(() => ({
+    bg: getComputedStyle(document.body).backgroundColor,
+    card: getComputedStyle(document.querySelector('.detail-group')).backgroundColor,
+    border: getComputedStyle(document.querySelector('.detail-group')).borderTopColor,
+    accent: getComputedStyle(document.body).getPropertyValue('--accent').trim(),
+    label: getComputedStyle(document.querySelector('.df-value')).color,
+  }));
+  assert.equal(darkDet.bg, 'rgb(28, 28, 30)', 'fondo oscuro #1c1c1e');
+  assert.equal(darkDet.card, 'rgb(44, 44, 46)', 'tarjeta oscura #2c2c2e');
+  assert.equal(darkDet.border, 'rgba(84, 84, 88, 0.65)', 'separador oscuro');
+  assert.equal(darkDet.accent, '#0a84ff'); assert.equal(darkDet.label, 'rgb(255, 255, 255)');
+  await shot(pop, '11b-popup-oscuro-detalle');
+  await pop.emulateMedia({ colorScheme: 'light' });
+  await sleep(350);
+
+  // Volver a la lista y buscar
+  await pop.locator('[data-act="detail-back"]').click();
+  await pop.waitForSelector('#search-input');
+  await sleep(420);
+  assert.equal(await pop.evaluate(() => document.querySelector('.screen')?.dataset.screen), 'list');
+  await pop.fill('#search-input', 'ada@gmail');
+  await sleep(260);
+  assert.equal(await pop.locator('#vault-list .item').count(), 1, 'la búsqueda filtra por usuario');
+  assert.equal(await pop.locator('.alpha-index').count(), 0, 'sin índice alfabético al filtrar');
+  await pop.locator('.list-search [data-act="clear-search"]').click();
+  await sleep(220);
+  assert.equal(await pop.inputValue('#search-input'), '');
+  assert.equal(await pop.locator('#vault-list .item').count(), 1);
+
+  // ‹ Inicio vuelve a la pantalla de inicio
+  await pop.locator('.nav-back').click();
+  await pop.waitForSelector('.vault-main-screen');
+  await sleep(420);
+  assert.equal(await pop.evaluate(() => document.querySelector('.screen')?.dataset.screen), 'home');
+});
+
+await step('popup: 20 elementos, índice alfabético, título colapsable, modo oscuro y categorías (limpieza final)', async () => {
+  const pop = popPage();
+  assert.ok(pop, 'el popup debe seguir abierto');
+  const addedIds = [];
+  for (const [host, user, pass] of [['github.com', 'ada@github.dev', 'G1tHub-Super-Segura!'], ['netflix.com', 'ada@netflix.dev', 'N3tflix-2026-fuerte'], ['apple.com', 'ada@apple.dev', 'ApPle-Key-99887766'], ['amazon.es', 'ada@amazon.dev', 'Amaz0n-Pedidos-2026'], ['microsoft.com', 'ada@microsoft.dev', 'M1crosoft-Cuenta-88'], ['dropbox.com', 'ada@dropbox.dev', 'Dr0pbox-Archivos-99'], ['notion.so', 'ada@notion.dev', 'N0tion-Tareas-2026'], ['figma.com', 'ada@figma.dev', 'F1gma-Diseno-2026'], ['spotify.com', 'ada@spotify.dev', 'Sp0tify-Musica-77'], ['slack.com', 'ada@slack.dev', 'Slack-Equipo-2026!'], ['paypal.com', 'ada@paypal.dev', 'P4ypal-Dinero-2026'], ['reddit.com', 'ada@reddit.dev', 'R3ddit-Comenta-77'], ['steam.com', 'ada@steam.dev', 'St3am-Juegos-2026'], ['discord.com', 'ada@discord.dev', 'D1scord-Chat-2026'], ['telegram.org', 'ada@tlg.dev', 'T3legram-Mensajes-88'], ['whatsapp.com', 'ada@wa.dev', 'Wh4tsApp-2026-xx'], ['linkedin.com', 'ada@li.dev', 'L1nkedIn-Red-2026'], ['gitlab.com', 'ada@gl.dev', 'G1tLab-Repo-2026!'], ['openai.com', 'ada@openai.dev', 'Op3nAI-Clave-2026']]) {
+    const r = await popMsg(pop, { type: 'vp:save-entry', payload: { type: 'password', title: host.split('.')[0], url: 'https://' + host, username: user, password: pass } });
+    if (r && r.ok && r.entry && r.entry.id) addedIds.push(r.entry.id);
+  }
+  const cleanup = async () => {
+    for (const id of addedIds.splice(0)) {
+      await popMsg(pop, { type: 'vp:delete', id }).catch(() => {});
+      await popMsg(pop, { type: 'vp:delete-forever', id }).catch(() => {});
+    }
+  };
+  const reloadHome = async () => {
+    await pop.goto(`chrome-extension://${extId}/popup.html`);
+    await pop.waitForSelector('.vault-main-screen', { timeout: 8000 });
+    await sleep(420);
+  };
+  try {
+    await reloadHome();
+    assert.equal(await pop.locator('.tile-blue .tile-count').textContent(), '20', 'contador Todas = 20');
+    await shot(pop, '11c-popup-inicio-20');
+    assert.equal(await pop.locator('.home-recent .item').count(), 4, 'sección de recientes con 4 filas');
+    await pop.locator('.tile[data-cat="all"]').click();
+    await pop.waitForSelector('.vault-list-screen');
+    await sleep(420);
+    await shot(pop, '11d-popup-lista-20');
+    const m = await pop.evaluate(() => {
+      const list = document.querySelector('#vault-list');
+      const rows = [...document.querySelectorAll('#vault-list .item')];
+      const first = rows[0];
+      const sepRow = rows.find((r) => r.previousElementSibling && r.previousElementSibling.classList.contains('item')) || rows[1];
+      const before = getComputedStyle(sepRow, '::before');
+      const idx = document.querySelector('.alpha-index');
+      return {
+        rows: rows.length, listScroll: list.scrollHeight - list.clientHeight,
+        rowH: rows[0].getBoundingClientRect().height, avatar: first.querySelector('.site-icon').getBoundingClientRect().width,
+        sepContent: before.content, sepH: before.height, sepLeft: before.left,
+        indexButtons: idx ? [...idx.querySelectorAll('button')].map((b) => b.textContent) : [],
+        letters: [...document.querySelectorAll('.sec-letter')].map((x) => x.textContent.trim()),
+        titleOpacity: getComputedStyle(document.querySelector('.list-title')).opacity,
+        navTitleOpacity: getComputedStyle(document.querySelector('.list-nav-title')).opacity,
+        navPos: getComputedStyle(document.querySelector('.list-nav')).position,
+        letterPos: getComputedStyle(document.querySelector('.sec-letter')).position,
+      };
+    });
+    assert.equal(m.rows, 20);
+    assert.ok(m.listScroll > 0, 'la lista hace scroll interno');
+    assert.ok(Math.abs(m.rowH - 56) < 0.5, 'filas 56px');
+    assert.equal(m.avatar, 36);
+    assert.notEqual(m.sepContent, 'none', 'separadores inline');
+    assert.ok(Math.abs(parseFloat(m.sepH) - 0.5) < 0.05, 'separador .5px: ' + m.sepH);
+    assert.ok(parseFloat(m.sepLeft) > 40, 'separador inset desde ~62px: ' + m.sepLeft);
+    assert.ok(m.indexButtons.length >= 10, 'índice alfabético lateral (>15 elementos): ' + m.indexButtons.join(''));
+    assert.ok(m.letters.includes('S') && m.letters.includes('A'), 'letras de sección: ' + m.letters.join(','));
+    assert.equal(m.titleOpacity, '1'); assert.equal(m.navTitleOpacity, '0', 'título pequeño oculto arriba');
+    assert.equal(m.letterPos, 'sticky');
+
+    // Al hacer scroll el título grande colapsa y aparece el pequeño centrado
+    await pop.evaluate(() => { const l = document.querySelector('#vault-list'); l.scrollTop = 260; l.dispatchEvent(new Event('scroll')); });
+    await sleep(320);
+    const collapsed = await pop.evaluate(() => {
+      const sc = document.querySelector('.vault-list-screen');
+      const l = document.querySelector('#vault-list');
+      return {
+        scrolled: sc.classList.contains('scrolled'), scrolling: l.classList.contains('scrolling'),
+        titleOpacity: getComputedStyle(document.querySelector('.list-title')).opacity,
+        navOpacity: getComputedStyle(document.querySelector('.list-nav-title')).opacity,
+        scrollbarThumb: getComputedStyle(l, '::-webkit-scrollbar-thumb').backgroundColor,
+      };
+    });
+    assert.equal(collapsed.scrolled, true);
+    assert.equal(collapsed.scrolling, true, 'clase .scrolling activa al desplazar');
+    assert.equal(collapsed.titleOpacity, '0', 'título grande colapsa');
+    assert.equal(collapsed.navOpacity, '1', 'título pequeño visible al hacer scroll');
+    await shot(pop, '11d-popup-lista-20-scroll');
+    await sleep(800);
+    assert.equal(await pop.evaluate(() => document.querySelector('#vault-list').classList.contains('scrolling')), false, 'scrollbar se oculta tras 0,7 s');
+
+    // Índice alfabético: saltar a la S
+    await pop.evaluate(() => { const l = document.querySelector('#vault-list'); l.scrollTop = 0; l.dispatchEvent(new Event('scroll')); });
+    await sleep(250);
+    await pop.locator('.alpha-index button[data-letter="S"]').click();
+    await sleep(600);
+    const jump = await pop.evaluate(() => { const l = document.querySelector('#vault-list'); const t = l.querySelector('.sec-letter[data-letter="S"]'); const a = t.getBoundingClientRect().top - l.getBoundingClientRect().top; return { st: l.scrollTop, off: a }; });
+    assert.ok(jump.st > 50, 'el índice desplaza la lista: ' + jump.st);
+
+    // Modo oscuro de la lista
+    await pop.emulateMedia({ colorScheme: 'dark' });
+    await sleep(350);
+    const darkList = await pop.evaluate(() => ({
+      bg: getComputedStyle(document.body).backgroundColor,
+      card: getComputedStyle(document.querySelector('.list-group')).backgroundColor,
+      border: getComputedStyle(document.querySelector('.list-group')).borderTopColor,
+      fill: getComputedStyle(document.querySelector('.list-search input')).backgroundColor,
+      label: getComputedStyle(document.body).color,
+      page: getComputedStyle(document.documentElement).overflow,
+    }));
+    assert.equal(darkList.bg, 'rgb(28, 28, 30)');
+    assert.equal(darkList.card, 'rgb(44, 44, 46)');
+    assert.equal(darkList.border, 'rgba(84, 84, 88, 0.65)');
+    assert.equal(darkList.fill, 'rgba(118, 118, 128, 0.24)');
+    assert.equal(darkList.label, 'rgb(255, 255, 255)');
+    await shot(pop, '11e-popup-oscuro-lista');
+    await pop.emulateMedia({ colorScheme: 'light' });
+    await sleep(350);
+
+    // Buscar y limpiar
+    await pop.fill('#search-input', 'spotify');
+    await sleep(260);
+    assert.equal(await pop.locator('#vault-list .item').count(), 1, 'búsqueda filtra a 1');
+    assert.match(await pop.locator('#vault-list .item').textContent(), /spotify[\s\S]*ada@spotify\.dev/);
+    await pop.locator('.list-search [data-act="clear-search"]').click();
+    await sleep(250);
+    assert.equal(await pop.locator('#vault-list .item').count(), 20);
+    assert.ok(await pop.locator('.alpha-index').count(), 'el índice vuelve al limpiar la búsqueda');
+
+    // Volver al inicio y probar categorías (azulejos)
+    await pop.locator('.nav-back').click();
+    await pop.waitForSelector('.vault-main-screen');
+    await sleep(420);
+    await pop.locator('.tile[data-cat="issues"]').click();
+    await pop.waitForSelector('.vault-list-screen');
+    await sleep(420);
+    assert.equal(await pop.locator('.list-title').textContent(), 'Seguridad');
+    assert.equal(await pop.locator('#vault-list .item').count(), 0, 'sin problemas de seguridad');
+    assert.match(await pop.locator('.empty').textContent(), /Sin problemas/);
+    await shot(pop, '11f-popup-seguridad-vacia');
+    await pop.locator('.nav-back').click();
+    await pop.waitForSelector('.vault-main-screen');
+    await sleep(420);
+    await pop.locator('.tile[data-cat="recent"]').click();
+    await pop.waitForSelector('.vault-list-screen');
+    await sleep(420);
+    assert.equal(await pop.locator('.list-title').textContent(), 'Recientes');
+    assert.equal(await pop.locator('#vault-list .item').count(), 20);
+    assert.equal(await pop.locator('.sec-letter').count(), 0, 'Recientes sin letras de sección');
+    assert.equal(await pop.locator('.alpha-index').count(), 0, 'Recientes sin índice alfabético');
+    await pop.locator('.nav-back').click();
+    await pop.waitForSelector('.vault-main-screen');
+    await sleep(420);
+  } finally {
+    await cleanup();
+    await pop.emulateMedia({ colorScheme: 'light' }).catch(() => {});
+    await reloadHome().catch(() => {});
+    await sleep(250);
+  }
+});
+
+await step('popup: hoja Añadir/Editar (guardar deshabilitado, mini generador, guardar y eliminar a papelera, editar) y nota vía tipos', async () => {
+  const pop = popPage();
+  assert.ok(pop, 'el popup debe seguir abierto');
+  await pop.bringToFront();
+  // Abrir hoja con el botón +
+  await pop.locator('.add-circle').click();
+  await pop.waitForSelector('dialog.dlg.sheet[open]');
+  await sleep(340);
+  const sheetM = await pop.evaluate(() => {
+    const dlg = document.querySelector('dialog.dlg.sheet');
+    const b = dlg.getBoundingClientRect();
+    const r = (sel) => { const el = dlg.querySelector(sel); return el ? { w: el.getBoundingClientRect().width, h: el.getBoundingClientRect().height } : null; };
+    return {
+      bottom: b.bottom, width: b.width, innerH: innerHeight, top: b.top, topRadius: getComputedStyle(dlg).borderTopLeftRadius, bottomRadius: getComputedStyle(dlg).borderBottomLeftRadius,
+      cancel: dlg.querySelector('.sheet-cancel')?.textContent.trim(), title: dlg.querySelector('.sheet-title')?.textContent.trim(), save: dlg.querySelector('.sheet-save')?.textContent.trim(),
+      saveDisabled: dlg.querySelector('.sheet-save')?.disabled, saveColor: getComputedStyle(dlg.querySelector('.sheet-save')).color,
+      types: [...dlg.querySelectorAll('.sheet-type')].map((x) => x.dataset.type),
+      labels: [...dlg.querySelectorAll('.sheet-field > .field-label')].map((x) => x.textContent.trim()).slice(0, 4),
+      fields: ['title', 'url', 'username', 'password', 'notes', 'folder', 'favorite'].map((n) => !!dlg.querySelector(`[name="${n}"]`)),
+      genBtn: !!dlg.querySelector('[data-act="gen"]'),
+    };
+  });
+  assert.ok(Math.abs(sheetM.bottom - 560) < 1, 'hoja pegada al borde inferior: ' + sheetM.bottom);
+  assert.equal(sheetM.width, 380, 'hoja de 380px');
+  assert.ok(sheetM.top > 40, 'hoja modal desde abajo con fondo atenuado');
+  assert.equal(sheetM.topRadius, '14px', 'esquinas superiores 14px'); assert.equal(sheetM.bottomRadius, '0px');
+  assert.equal(sheetM.cancel, 'Cancelar'); assert.equal(sheetM.title, 'Nueva contraseña'); assert.equal(sheetM.save, 'Guardar');
+  assert.equal(sheetM.saveDisabled, true, 'Guardar deshabilitado hasta ser válido');
+  assert.equal(sheetM.saveColor, 'rgba(60, 60, 67, 0.3)', 'Guardar deshabilitado en gris tenue');
+  assert.deepEqual(sheetM.types, ['password', 'passkey', 'note', 'card', 'contact', 'document'], 'acceso a otros tipos');
+  assert.deepEqual(sheetM.labels, ['Sitio', 'Sitio web', 'Usuario', 'Contraseña']);
+  assert.deepEqual(sheetM.fields, [true, true, true, true, true, true, true], 'campos title/url/username/password/notes/folder/favorite');
+  assert.ok(sheetM.genBtn, 'botón Generar');
+  await shot(pop, '11g-popup-hoja-nueva');
+
+  // Rellenar campos y abrir el mini generador
+  await pop.fill('#entry-form input[name="title"]', 'nuevaweb');
+  await pop.fill('#entry-form input[name="url"]', 'https://nuevaweb.com');
+  await pop.fill('#entry-form input[name="username"]', 'ada@nuevaweb.com');
+  await pop.locator('#entry-form [data-act="gen"]').click();
+  await pop.waitForSelector('#mini-gen:not([hidden])');
+  const gen1 = await pop.evaluate(() => ({
+    value: document.querySelector('#mini-gen-value').textContent, len: document.querySelector('#mini-gen-length').value,
+    symbols: document.querySelector('#mini-gen-symbols').checked, digits: document.querySelector('#mini-gen-digits').checked,
+    font: getComputedStyle(document.querySelector('#mini-gen-value')).fontFamily,
+    hasSlider: document.querySelector('#mini-gen-length').type === 'range',
+    hasToggles: !!document.querySelector('#mini-gen-symbols') && !!document.querySelector('#mini-gen-digits'),
+    genRow: !!document.querySelector('.mini-gen-use'),
+  }));
+  assert.equal(gen1.value.length, 18, 'resultado del generador (18)'); assert.equal(gen1.len, '18');
+  assert.equal(gen1.symbols, true); assert.equal(gen1.digits, true);
+  assert.match(gen1.font, /mono|Menlo|Consolas/i, 'resultado monoespaciado');
+  assert.ok(gen1.hasSlider && gen1.hasToggles && gen1.genRow);
+  // Longitud 24 con slider y regenerar
+  await pop.evaluate(() => { const s = document.querySelector('#mini-gen-length'); s.value = '24'; s.dispatchEvent(new Event('input', { bubbles: true })); });
+  await sleep(120);
+  const gen2 = await pop.evaluate(() => ({ value: document.querySelector('#mini-gen-value').textContent, out: document.querySelector('.mini-gen-len output').textContent }));
+  assert.equal(gen2.value.length, 24, 'slider cambia la longitud a 24'); assert.equal(gen2.out, '24');
+  const before = gen2.value;
+  await pop.locator('[data-act="mini-regen"]').click();
+  await sleep(100);
+  const gen3 = await pop.evaluate(() => document.querySelector('#mini-gen-value').textContent);
+  assert.equal(gen3.length, 24); assert.notEqual(gen3, before, 'regenerar produce otra contraseña');
+  await shot(pop, '11h-popup-hoja-generador');
+  // Usar la contraseña generada → Guardar se habilita
+  await pop.locator('[data-act="mini-use"]').click();
+  await sleep(150);
+  assert.equal(await pop.locator('#mini-gen').getAttribute('hidden'), '', 'el mini generador se cierra al usar');
+  assert.equal(await pop.inputValue('#entry-password'), gen3, 'el campo Contraseña recibe el resultado');
+  assert.equal(await pop.locator('.sheet-save').isDisabled(), false, 'Guardar habilitado con datos válidos');
+  // Modo oscuro de la hoja
+  await pop.emulateMedia({ colorScheme: 'dark' });
+  await sleep(350);
+  const darkSheet = await pop.evaluate(() => { const d = document.querySelector('dialog.dlg.sheet'); const g = d.querySelector('.sheet-group'); return { bg: getComputedStyle(d).backgroundColor, card: getComputedStyle(g).backgroundColor }; });
+  assert.equal(darkSheet.bg, 'rgb(28, 28, 30)'); assert.equal(darkSheet.card, 'rgb(44, 44, 46)');
+  await shot(pop, '11h-popup-hoja-oscuro');
+  await pop.emulateMedia({ colorScheme: 'light' });
+  await sleep(300);
+
+  // Guardar
+  await pop.locator('.sheet-save').click();
+  await pop.waitForSelector('dialog.dlg.sheet', { state: 'detached' });
+  await sleep(450);
+  await pop.waitForSelector('.vault-main-screen');
+  assert.equal(await pop.locator('.tile-blue .tile-count').textContent(), '2', 'contador Todas = 2 tras guardar');
+  const savedList = await popMsg(pop, { type: 'vp:list', query: '', category: 'all' });
+  const newEntry = (savedList.entries || []).find((x) => x.title === 'nuevaweb');
+  assert.ok(newEntry, 'la nueva entrada se guarda en la bóveda');
+
+  // Abrirla desde la lista y eliminarla con confirmación inline (vp:delete → papelera)
+  await pop.locator('.tile[data-cat="all"]').click();
+  await pop.waitForSelector('.vault-list-screen');
+  await sleep(420);
+  await pop.fill('#search-input', 'nuevaweb');
+  await sleep(260);
+  assert.equal(await pop.locator('#vault-list .item').count(), 1);
+  await pop.locator('#vault-list .item').first().click();
+  await pop.waitForSelector('.vault-detail');
+  await sleep(420);
+  await pop.locator('[data-act="delete-entry"]').click();
+  await pop.waitForSelector('.delete-confirm');
+  await pop.locator('[data-act="delete-confirm"]').click();
+  await pop.waitForSelector('.delete-confirm', { state: 'detached' });
+  await sleep(450);
+  const afterDel = await popMsg(pop, { type: 'vp:list', query: '', category: 'all' });
+  assert.ok(!(afterDel.entries || []).some((x) => x.id === newEntry.id), 'eliminada de la lista activa');
+  const trash = await popMsg(pop, { type: 'vp:trash-list' });
+  assert.ok((trash.entries || []).some((x) => x.id === newEntry.id), 'vp:delete la mueve a la papelera (30 días)');
+  await popMsg(pop, { type: 'vp:delete-forever', id: newEntry.id });
+  // Volver al inicio
+  await pop.locator('.nav-back').click();
+  await pop.waitForSelector('.vault-main-screen');
+  await sleep(420);
+  assert.equal(await pop.locator('.tile-blue .tile-count').textContent(), '1');
+
+  // Editar la entrada existente: hoja con título «Editar contraseña», valores precargados y Guardar activo
+  await pop.locator('.tile[data-cat="all"]').click();
+  await pop.waitForSelector('.vault-list-screen');
+  await sleep(420);
+  await pop.locator('#vault-list .item').first().click();
+  await pop.waitForSelector('.vault-detail');
+  await sleep(420);
+  await pop.locator('.detail-edit-btn').click();
+  await pop.waitForSelector('dialog.dlg.sheet[open]');
+  await sleep(320);
+  assert.equal(await pop.locator('.sheet-title').textContent(), 'Editar contraseña');
+  assert.equal(await pop.locator('.sheet-save').isDisabled(), false, 'Guardar activo en edición');
+  assert.equal(await pop.inputValue('#entry-form input[name="username"]'), 'ada@gmail.com', 'conserva el usuario');
+  assert.equal(await pop.inputValue('#entry-password'), 'S3creta-Google-77!', 'conserva la contraseña');
+  await pop.locator('.sheet-cancel').click();
+  await pop.waitForSelector('dialog.dlg.sheet', { state: 'detached' });
+  await pop.locator('.detail-back').click();
+  await pop.waitForSelector('#search-input');
+  await sleep(420);
+  await pop.locator('.nav-back').click();
+  await pop.waitForSelector('.vault-main-screen');
+  await sleep(420);
+
+  // Nota segura desde la tira de tipos de la hoja
+  await pop.locator('.add-circle').click();
+  await pop.waitForSelector('dialog.dlg.sheet[open]');
+  await pop.locator('.sheet-type[data-act="pick-type"][data-type="note"]').click();
+  await pop.waitForSelector('dialog.dlg.sheet[open] #entry-form textarea[name="notes"]');
+  assert.ok(await pop.locator('#entry-form textarea[name="notes"]').count());
+  assert.ok(await pop.locator('#entry-form input[name="folder"]').count());
+  assert.equal(await pop.locator('.sheet-save').isDisabled(), true, 'nota vacía: Guardar deshabilitado');
+  await pop.locator('.sheet-cancel').click();
+  await pop.waitForSelector('dialog.dlg.sheet', { state: 'detached' });
+});
+
+await step('popup: menú ···, bloqueo, error con sacudida y desbloqueo', async () => {
+  const pop = popPage();
+  assert.ok(pop, 'el popup debe seguir abierto');
+  await pop.bringToFront();
+  await pop.waitForSelector('.vault-main-screen');
+  await pop.locator('.menu-dots').click();
+  await pop.waitForSelector('.home-menu');
+  const menu = await pop.locator('.home-menu button').allTextContents();
+  assert.deepEqual(menu.map((x) => x.trim()), ['Sincronizar', 'Abrir en pestaña', 'Bloquear']);
+  await shot(pop, '11i-popup-menu');
+  await pop.keyboard.press('Escape');
+  await sleep(180);
+  assert.equal(await pop.locator('.home-menu').count(), 0, 'Esc cierra el menú');
+  await pop.locator('.menu-dots').click();
+  await pop.waitForSelector('.home-menu');
+  await pop.locator('.home-menu [data-act="lock"]').click();
+  await pop.waitForSelector('.lock-screen');
+  await sleep(320);
+  const lockM = await pop.evaluate(() => {
+    const q = (s) => document.querySelector(s); const cs = (s) => getComputedStyle(q(s)); const r = (s) => q(s).getBoundingClientRect();
+    return {
+      screen: q('.screen')?.dataset.screen,
+      badge: { w: r('.lock-badge').width, h: r('.lock-badge').height }, badgeRadius: cs('.lock-badge').borderRadius, badgeBg: cs('.lock-badge').backgroundColor,
+      icon: r('.lock-badge svg').width, title: q('.lock-title')?.textContent, titleFs: cs('.lock-title').fontSize,
+      inputH: r('#lock-password').height, btnText: q('.lock-submit')?.textContent.trim(), btnH: r('.lock-submit').height, btnBg: cs('.lock-submit').backgroundColor,
+      keep: !!q('#lock-keep-session'), forgot: q('.lock-forgot')?.textContent.trim(), tip: q('#lock-tip-text')?.textContent.trim(),
+    };
+  });
+  assert.equal(lockM.screen, 'lock');
+  assert.ok(Math.abs(lockM.badge.w - 72) < 0.5 && Math.abs(lockM.badge.h - 72) < 0.5, 'squircle 72px');
+  assert.ok(parseFloat(lockM.badgeRadius) >= 16, 'esquinas squircle: ' + lockM.badgeRadius);
+  assert.equal(lockM.badgeBg, 'rgb(0, 122, 255)'); assert.equal(lockM.icon, 44, 'candado 44px');
+  assert.equal(lockM.title, 'AsyncVault'); assert.ok(parseFloat(lockM.titleFs) >= 22);
+  assert.equal(lockM.inputH, 44); assert.equal(lockM.btnText, 'Desbloquear'); assert.equal(lockM.btnH, 44); assert.equal(lockM.btnBg, 'rgb(0, 122, 255)');
+  assert.ok(lockM.keep, 'conserva «Mantener sesión iniciada»');
+  assert.match(lockM.forgot, /Olvidaste tu contraseña maestra/);
+  assert.match(lockM.tip, /Solo tú puedes leer tus datos/);
+  await shot(pop, '11j-popup-bloqueado');
+
+  // Maestra incorrecta → sacudida horizontal + error rojo pequeño
+  await pop.fill('#lock-password', 'maestra-incorrecta');
+  await pop.locator('.lock-submit').click();
+  await pop.waitForSelector('.lock-center.shake', { timeout: 1500 });
+  await sleep(120);
+  const errM = await pop.evaluate(() => { const e = document.querySelector('.lock-error'); const c = getComputedStyle(e); const b = e.getBoundingClientRect(); return { text: e.textContent, color: c.color, fs: c.fontSize, bg: c.backgroundColor, h: b.height }; });
+  assert.match(errM.text, /incorrecta|maestra/i);
+  assert.equal(errM.color, 'rgb(215, 0, 21)', 'error en rojo'); assert.ok(parseFloat(errM.fs) <= 12.5, 'texto rojo pequeño');
+  assert.equal(errM.bg, 'rgba(0, 0, 0, 0)', 'sin fondo de píldora');
+  assert.equal(await pop.evaluate(() => document.querySelector('.lock-center').getAnimations().some((a) => a.animationName === 'vp-shake')), true, 'animación de sacudida');
+  await shot(pop, '11k-popup-bloqueado-error');
+  await sleep(450);
+  assert.equal(await pop.locator('.lock-center.shake').count(), 0);
+
+  // Maestra correcta → desbloquea en Inicio
+  await pop.fill('#lock-password', MASTER);
+  await pop.locator('.lock-submit').click();
+  await pop.waitForSelector('.vault-main-screen', { timeout: 8000 });
+  await sleep(420);
+  assert.equal(await pop.evaluate(() => document.querySelector('.screen')?.dataset.screen), 'home');
+  assert.equal(await pop.locator('.tile-blue .tile-count').textContent(), '1');
+  // El panel abierto en otra pestaña recibió vp:locked; con la sesión ya desbloqueada, recargarlo restaura su interfaz.
+  await panel.reload();
+  await panel.waitForSelector('.shell .side', { timeout: 10000 });
+  await sleep(300);
+});
+
+/* ---------------- panel: resto de vistas ---------------- */
+await step('panel: centro de seguridad (privacidad, quién ve qué, límites)', async () => {
+  await panel.bringToFront();
+  await panel.click('.nav-item[data-view="security"]');
+  await panel.waitForSelector('.sec-hero');
+  await sleep(250);
+  const txt = await panel.textContent('.content');
+  assert.match(txt, /solo tú puedes leer/i);
+  assert.match(txt, /ni el servidor ni el desarrollador pueden leerla/i);
+  assert.match(txt, /AES-256-GCM/);
+  assert.match(txt, /310 000/);
+  assert.match(txt, /Límites honestos/);
+  await shot(panel, '12b-panel-seguridad');
+});
+
+await step('panel: sello de integridad verificado y página pública de transparencia', async () => {
+  await panel.bringToFront();
+  await panel.click('.nav-item[data-view="security"]');
+  await panel.waitForSelector('#seal-card');
+  await panel.waitForFunction(() => /Verificada: coincide con integrity\.json/.test(document.querySelector('#seal-card .seal-badge')?.textContent || ''), null, { timeout: 15000 });
+  const pub = JSON.parse(await readFile(path.join(ext, 'integrity.json'), 'utf8'));
+  assert.equal(await panel.textContent('#seal-hash'), pub.sha256);
+  assert.match(await panel.textContent('#seal-card .seal-grid'), new RegExp(pub.fileCount + ' archivos'));
+  // Comparar con la huella publicada: coincide; con otra inventada: no coincide.
+  await panel.fill('#seal-cmp', pub.sha256);
+  await panel.click('[data-act="seal-compare"]');
+  await panel.waitForSelector('#seal-card .seal-cmp-out.ok');
+  await panel.fill('#seal-cmp', '0'.repeat(64));
+  await panel.click('[data-act="seal-compare"]');
+  await panel.waitForSelector('#seal-card .seal-cmp-out.bad');
+  // Abrir la página de transparencia en otra pestaña desde el botón del panel.
+  const [privPage] = await Promise.all([context.waitForEvent('page'), panel.click('[data-act="seal-page"]')]);
+  privPage.on('pageerror', (e) => errors.push('privacy: ' + e.stack));
+  await privPage.setViewportSize({ width: 1280, height: 900 });
+  await privPage.waitForSelector('#seal-hash');
+  await privPage.waitForFunction((want) => (document.getElementById('seal-hash')?.textContent || '') === want, pub.sha256, { timeout: 15000 });
+  // La huella se pinta antes de terminar la comparación con integrity.json; esperamos el veredicto.
+  await privPage.waitForFunction(() => /Coincide con integrity\.json/.test(document.getElementById('seal-state')?.textContent || ''), null, { timeout: 15000 });
+  const privTxt = await privPage.textContent('body');
+  assert.match(privTxt, /Tus claves y tarjetas son solo tuyas/);
+  assert.match(privTxt, /Ni el servidor ni el desarrollador/i);
+  assert.match(privTxt, /Límites honestos/);
+  // Comparador de la página pública
+  await privPage.fill('#seal-cmp-input', pub.sha256);
+  await privPage.click('#seal-compare');
+  await privPage.waitForFunction(() => /Coincide/.test(document.getElementById('seal-cmp-out')?.textContent || ''));
+  await privPage.fill('#seal-cmp-input', 'f'.repeat(64));
+  await privPage.click('#seal-compare');
+  await privPage.waitForFunction(() => /No coincide/.test(document.getElementById('seal-cmp-out')?.textContent || ''));
+  await privPage.fill('#seal-cmp-input', pub.sha256);
+  await privPage.click('#seal-compare');
+  await privPage.click('#seal-verify');
+  await privPage.waitForFunction(() => /Todos los archivos coinciden/.test(document.getElementById('seal-state')?.textContent || ''), null, { timeout: 15000 });
+  await sleep(200);
+  await shot(privPage, '12c-transparencia');
+  await privPage.close();
+  await panel.bringToFront();
+});
+
+await step('panel: vista de contraseñas + detalle', async () => {
+  await panel.bringToFront();
+  await panel.click('.nav-item[data-view="passwords"]');
+  await panel.waitForSelector('.entries-card');
+  await sleep(300);
+  await shot(panel, '12-panel-contrasenas');
+  assert.match(await panel.textContent('.entries-card'), /ada@gmail\.com/);
+});
+await step('panel: generador', async () => {
+  await panel.click('.nav-item[data-view="generator"]');
+  await panel.waitForSelector('#gen-value');
+  await sleep(300);
+  const v1 = await panel.textContent('#gen-value');
+  await panel.click('[data-act="gen-regen"]');
+  const v2 = await panel.textContent('#gen-value');
+  assert.notEqual(v1, v2);
+  assert.ok(v2.length >= 16);
+  const groups = await Promise.all(['upper', 'lower', 'digits', 'symbols'].map((k) => panel.locator(`[data-gen="${k}"]`).isChecked()));
+  assert.deepEqual(groups, [true, true, true, true]);
+  await shot(panel, '13-panel-generador');
+});
+await step('panel: ajustes (pista, auto-bloqueo, exportar)', async () => {
+  await panel.click('.nav-item[data-view="settings"]');
+  await panel.waitForSelector('#set-autolock');
+  await sleep(200);
+  await panel.selectOption('#set-autolock', '5');
+  await sleep(400);
+  await panel.fill('#set-hint', 'pista nueva');
+  await panel.click('[data-act="save-hint"]');
+  await sleep(300);
+  await shot(panel, '14-panel-ajustes');
+  const [dl] = await Promise.all([panel.waitForEvent('download'), panel.click('[data-act="export"]')]);
+  const fs = await import('node:fs/promises');
+  const p = await dl.path();
+  const js = JSON.parse(await fs.readFile(p, 'utf8'));
+  assert.equal(js.entries.length, 1);
+  assert.equal(js.entries[0].password, 'S3creta-Google-77!');
+  // Sincronización AsyncVault: la tarjeta aparece en Ajustes (sin sesión, solo local).
+  assert.ok(await panel.locator('#cloud-card').count(), 'tarjeta de sincronización AsyncVault en Ajustes');
+  assert.match(await panel.textContent('#cloud-card'), /Sin sesión/);
+  assert.ok(await panel.locator('#set-cloud-url').inputValue(), 'URL del servidor por defecto');
+  // Con la sesión abierta, abrir el panel no debe cerrar la sesión de la bóveda.
+  await panel.reload();
+  await panel.waitForSelector('.shell .side', { timeout: 10000 });
+});
+await step('panel: «mantener sesión» desactiva el auto-bloqueo y persiste la sesión en el dispositivo', async () => {
+  await panel.click('.nav-item[data-view="settings"]');
+  await panel.waitForSelector('#set-keep-session');
+  const readState = () => panel.evaluate(async () => {
+    const got = await chrome.storage.local.get(['settings', 'vpKeepSession']);
+    const alarm = await new Promise((res) => chrome.alarms.get('vp-autolock', (a) => res(a || null)));
+    const sel = document.getElementById('set-autolock');
+    return {
+      keep: !!(got.settings && got.settings.keepSignedIn),
+      persisted: !!(got.vpKeepSession && got.vpKeepSession.keyJwk),
+      alarm: !!alarm,
+      selectDisabled: !!(sel && sel.disabled),
+    };
+  });
+  assert.equal((await readState()).keep, false, 'por defecto la sesión no se mantiene');
+  await panel.click('#set-keep-session');
+  await panel.waitForFunction(() => !!(document.getElementById('set-keep-session') && document.getElementById('set-keep-session').checked && document.getElementById('set-autolock').disabled), null, { timeout: 8000 });
+  await sleep(300);
+  const on = await readState();
+  assert.equal(on.keep, true);
+  assert.equal(on.persisted, true, 'la clave de sesión queda guardada en este dispositivo');
+  assert.equal(on.alarm, false, 'no debe haber alarma de auto-bloqueo');
+  assert.equal(on.selectDisabled, true, 'el bloqueo automático se desactiva en la UI');
+  await shot(panel, '14-panel-ajustes-mantener-sesion');
+  // Desactivar restaura el auto-bloqueo y borra la sesión persistida.
+  await panel.click('#set-keep-session');
+  await panel.waitForFunction(() => !!(document.getElementById('set-keep-session') && !document.getElementById('set-keep-session').checked && !document.getElementById('set-autolock').disabled), null, { timeout: 8000 });
+  await sleep(300);
+  const off = await readState();
+  assert.equal(off.keep, false);
+  assert.equal(off.persisted, false);
+  assert.equal(off.alarm, true);
+  assert.equal(off.selectDisabled, false);
+});
+await step('panel: editar entrada (favorito) y ver detalle', async () => {
+  await panel.click('.nav-item[data-view="passwords"]');
+  await panel.waitForSelector('.entries-card .entry-row');
+  await panel.locator('.entry-row .erow').first().click();
+  await panel.waitForSelector('dialog.detail-dlg');
+  await sleep(250);
+  await shot(panel, '15-panel-detalle');
+  await panel.click('dialog.detail-dlg [data-act="detail-eye"]');
+  await sleep(150);
+  assert.equal(await panel.textContent('.detail-dlg .pv-pass'), 'S3creta-Google-77!');
+  await panel.keyboard.press('Escape');
+  await panel.waitForSelector('dialog.detail-dlg', { state: 'detached' });
+  await panel.locator('.entry-row [data-act="favorite"]').first().click();
+  await sleep(500);
+});
+
+/* ---------------- bloqueo y desbloqueo ---------------- */
+await step('bloquear: el panel pide la maestra y muestra la pista; la tarjeta de la web se cierra', async () => {
+  await site.bringToFront();
+  await site.goto(`${BASE}/google.html`);
+  await site.click('#password');
+  await site.waitForFunction(() => { const h = document.getElementById('vp-root'); return h && h.shadowRoot && h.shadowRoot.querySelector('.vp-card'); }, null, { timeout: 8000 }).catch(() => {});
+  await panel.bringToFront();
+  await panel.click('[data-act="lock"]');
+  await panel.waitForSelector('#gate-pass');
+  await sleep(300);
+  const hintHidden = await panel.evaluate(() => document.getElementById('gate-hint').classList.contains('hidden'));
+  await panel.click('.gate-security summary');
+  await sleep(150);
+  assert.match(await panel.textContent('.gate-security'), /Ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas/);
+  await shot(panel, '16-panel-bloqueo');
+  // la tarjeta de la web se ha cerrado (vp:lock-ui)
+  await sleep(500);
+  const cardOnSite = await site.evaluate(() => { const h = document.getElementById('vp-root'); return !!(h && h.shadowRoot && h.shadowRoot.querySelector('.vp-card')); });
+  assert.equal(cardOnSite, false, 'la tarjeta debe cerrarse al bloquear');
+  return hintHidden;
+});
+await step('maestra incorrecta muestra error; correcta desbloquea', async () => {
+  await panel.fill('#gate-pass', 'mala-contrasena-1');
+  await panel.click('#gate-form button[type=submit]');
+  await panel.waitForFunction(() => /incorrecta/i.test(document.getElementById('gate-error').textContent || ''), null, { timeout: 8000 });
+  await shot(panel, '17-panel-error-maestra');
+  await panel.fill('#gate-pass', MASTER);
+  await panel.click('#gate-form button[type=submit]');
+  await panel.waitForSelector('.shell .side', { timeout: 10000 });
+  await sleep(300);
+});
+
+/* ---------------- AsyncVault: cuenta y sincronización con la API ---------------- */
+const CLOUD_URL = process.env.AURAVAULT_TEST_URL || '';
+if (CLOUD_URL) {
+  const cloudEmail = `e2e-${Date.now()}@example.test`;
+  const accountPw = 'Cuenta-E2E-2026';
+  await step('AsyncVault: crear cuenta y sincronizar la bóveda con la API (queda cifrada)', async () => {
+    await panel.bringToFront();
+    await panel.click('.nav-item[data-view="settings"]');
+    await panel.waitForSelector('#cloud-card');
+    await panel.fill('#set-cloud-url', CLOUD_URL);
+    await panel.click('[data-act="save-cloud-url"]');
+    await sleep(600);
+    await panel.fill('#cloud-email', cloudEmail);
+    await panel.fill('#cloud-password', accountPw);
+    await panel.click('[data-act="cloud-register"]');
+    // El registro pide verificar el correo con un código de 6 dígitos.
+    await panel.waitForSelector('#cloud-code', { timeout: 15000 });
+    const regCode = await panel.evaluate(() => {
+      const text = document.querySelector('#cloud-card')?.textContent || '';
+      const m = text.match(/tu código es\s*(\d{6})/i);
+      return m ? m[1] : '';
+    });
+    assert.ok(regCode, 'código de verificación visible en modo desarrollo');
+    await panel.fill('#cloud-code', regCode);
+    // El componente de verificación envía solo al completar los 6 dígitos.
+    // Al verificar se abre la sesión de cuenta, enlaza la bóveda local (la sube) y repinta Ajustes.
+    await panel.waitForFunction(() => {
+      const card = document.querySelector('#cloud-card');
+      return card && /Sincronizar ahora/.test(card.textContent || '') && /@example\.test/.test(card.textContent || '');
+    }, null, { timeout: 20000 });
+    await sleep(600);
+    await shot(panel, '15-panel-ajustes-sincronizado');
+    // La API tiene la bóveda cifrada (sin la contraseña maestra ni la entrada en claro).
+    const { vpCloud } = await panel.evaluate(() => chrome.storage.local.get('vpCloud'));
+    const res = await fetch(CLOUD_URL + '/api/vault/vault', { headers: { Authorization: 'Bearer ' + vpCloud.token, Accept: 'application/json' } });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.ok(body.data.vault && body.data.vault.data && body.data.vault.data.version === 3, 'JSONB cifrado en el servidor');
+    assert.ok(body.data.vault.data.items && Object.keys(body.data.vault.data.items).length === 1, 'credencial guardada por campos en JSONB');
+    const raw = JSON.stringify(body.data);
+    assert.ok(!raw.includes(MASTER) && !raw.includes('S3creta-Google-77!'), 'el servidor no ve datos en claro');
+    assert.equal(body.data.vault.count, 1);
+  });
+  await step('AsyncVault: cerrar sesión de cuenta y volver a entrar mantiene la bóveda cifrada', async () => {
+    await panel.click('[data-act="cloud-logout"]');
+    await panel.waitForFunction(() => /Sin sesión/.test(document.querySelector('#cloud-card')?.textContent || ''), null, { timeout: 8000 });
+    await panel.fill('#cloud-email', cloudEmail);
+    await panel.fill('#cloud-password', accountPw);
+    await panel.click('[data-act="cloud-login"]');
+    await panel.waitForSelector('#cloud-code', { timeout: 15000 });
+    const loginCode = await panel.evaluate(() => {
+      const text = document.querySelector('#cloud-card')?.textContent || '';
+      const m = text.match(/tu código es\s*(\d{6})/i);
+      return m ? m[1] : '';
+    });
+    assert.ok(loginCode, 'código de inicio de sesión visible en modo desarrollo');
+    await panel.fill('#cloud-code', loginCode);
+    await panel.waitForFunction(() => /Conectado/.test(document.querySelector('#cloud-card')?.textContent || ''), null, { timeout: 15000 });
+    // La bóveda local sigue desbloqueada: no se pide la maestra al reconectar.
+    await panel.click('.nav-item[data-view="passwords"]');
+    await panel.waitForSelector('.entries-card .entry-row', { timeout: 8000 });
+    await panel.click('.nav-item[data-view="settings"]');
+    await panel.click('[data-act="lock"]');
+    await panel.waitForSelector('#gate-pass', { timeout: 8000 });
+  });
+} else {
+  console.log('  (AsyncVault · cloud E2E omitido: define AURAVAULT_TEST_URL)');
+}
+
+/* ---------------- tipos de elemento, carpetas y papelera ---------------- */
+async function ensurePanelUnlocked() {
+  await chooseCreateGate();
+  if (await panel.locator('#gate-pass').count()) {
+    await panel.fill('#gate-pass', MASTER);
+    await panel.click('#gate-form button[type=submit]');
+    await panel.waitForSelector('.shell .side', { timeout: 10000 });
+    await sleep(300);
+  }
+}
+
+await step('panel: carpetas (crear, renombrar, eliminar) y nota segura + tarjeta + passkey', async () => {
+  await panel.bringToFront();
+  await ensurePanelUnlocked();
+  await panel.click('.nav-item[data-view="passwords"]');
+  await panel.waitForSelector('.entries-card');
+  // Crear carpeta
+  await panel.click('[data-act="new-folder"]');
+  await panel.waitForSelector('dialog.dlg input[name="value"]');
+  await panel.fill('dialog.dlg input[name="value"]', 'Trabajo');
+  await panel.click('dialog.dlg button[type=submit]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await panel.waitForSelector('.nav-item[data-folder="Trabajo"]');
+  assert.match(await panel.textContent('.topbar h1'), /Trabajo/);
+  // Renombrar carpeta
+  await panel.click('[data-act="rename-folder"]');
+  await panel.waitForSelector('dialog.dlg input[name="value"]');
+  await panel.fill('dialog.dlg input[name="value"]', 'Archivo');
+  await panel.click('dialog.dlg button[type=submit]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await panel.waitForSelector('.nav-item[data-folder="Archivo"]');
+  assert.equal(await panel.locator('.nav-item[data-folder="Trabajo"]').count(), 0);
+  // Crear y eliminar una carpeta vacía
+  await panel.click('[data-act="new-folder"]');
+  await panel.waitForSelector('dialog.dlg input[name="value"]');
+  await panel.fill('dialog.dlg input[name="value"]', 'Temporal');
+  await panel.click('dialog.dlg button[type=submit]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await panel.waitForSelector('.nav-item[data-folder="Temporal"]');
+  await panel.click('.nav-item[data-folder="Temporal"] [data-act="delete-folder"]');
+  await panel.waitForSelector('dialog.dlg [data-act="ok"]');
+  await panel.click('dialog.dlg [data-act="ok"]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await panel.waitForFunction(() => !document.querySelector('.nav-item[data-folder="Temporal"]'));
+  // Nota segura dentro de la carpeta Archivo
+  await panel.click('.nav-item[data-folder="Archivo"]');
+  await panel.waitForSelector('.entries-card');
+  await panel.click('.topbar [data-act="new"]');
+  await panel.waitForSelector('dialog.type-chooser');
+  await panel.click('dialog.type-chooser [data-act="pick-type"][data-type="note"]');
+  await panel.waitForSelector('dialog.dlg #entry-form');
+  await panel.fill('dialog.dlg input[name="title"]', 'Claves del banco');
+  await panel.fill('dialog.dlg textarea[name="notes"]', 'PIN: 4455 · recuperación: AAA-BBB');
+  assert.equal(await panel.locator('dialog.dlg input[name="folder"]').inputValue(), 'Archivo');
+  await panel.click('dialog.dlg button[type=submit]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await sleep(300);
+  assert.match(await panel.textContent('.entries-card'), /Claves del banco/);
+  // Tarjeta dentro de la carpeta
+  await panel.click('.topbar [data-act="new"]');
+  await panel.waitForSelector('dialog.type-chooser');
+  await panel.click('dialog.type-chooser [data-act="pick-type"][data-type="card"]');
+  await panel.waitForSelector('dialog.dlg #entry-form');
+  await panel.fill('dialog.dlg input[name="title"]', 'Tarjeta bancaria');
+  await panel.fill('dialog.dlg input[name="cardholder"]', 'ADA LOVELACE');
+  await panel.fill('dialog.dlg input[name="cardNumber"]', '4111 1111 1111 1111');
+  await panel.fill('dialog.dlg input[name="expMonth"]', '12');
+  await panel.fill('dialog.dlg input[name="expYear"]', '2028');
+  await panel.fill('dialog.dlg input[name="cvv"]', '123');
+  await panel.click('dialog.dlg button[type=submit]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await sleep(300);
+  assert.match(await panel.textContent('.entries-card'), /Tarjeta bancaria/);
+  assert.match(await panel.textContent('.entries-card'), /Visa/);
+  // Passkey en la vista general (sin carpeta)
+  await panel.click('.nav-item[data-view="passwords"]');
+  await panel.waitForSelector('.entries-card');
+  await panel.click('.topbar [data-act="new"]');
+  await panel.waitForSelector('dialog.type-chooser');
+  await panel.click('dialog.type-chooser [data-act="pick-type"][data-type="passkey"]');
+  await panel.waitForSelector('dialog.dlg #entry-form');
+  await panel.fill('dialog.dlg input[name="title"]', 'Passkey Google');
+  await panel.fill('dialog.dlg input[name="rpId"]', 'accounts.google.com');
+  await panel.fill('dialog.dlg input[name="username"]', 'ada@gmail.com');
+  await panel.fill('dialog.dlg input[name="credentialId"]', 'cred-google-123');
+  await panel.click('dialog.dlg button[type=submit]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await sleep(300);
+  assert.match(await panel.textContent('.entries-card'), /Passkey Google/);
+  await shot(panel, '20-panel-tipos');
+});
+
+await step('panel: contacto y documento con archivo adjunto (descargar)', async () => {
+  // Contacto
+  await panel.click('.topbar [data-act="new"]');
+  await panel.waitForSelector('dialog.type-chooser');
+  await panel.click('dialog.type-chooser [data-act="pick-type"][data-type="contact"]');
+  await panel.waitForSelector('dialog.dlg #entry-form');
+  await panel.fill('dialog.dlg input[name="title"]', 'Juan Pérez');
+  await panel.fill('dialog.dlg input[name="contactName"]', 'Juan Pérez');
+  await panel.fill('dialog.dlg input[name="email"]', 'juan@example.com');
+  await panel.fill('dialog.dlg input[name="phone"]', '+34 600 111 222');
+  await panel.click('dialog.dlg button[type=submit]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await sleep(300);
+  assert.match(await panel.textContent('.entries-card'), /Juan Pérez/);
+  // Documento con archivo
+  await panel.click('.topbar [data-act="new"]');
+  await panel.waitForSelector('dialog.type-chooser');
+  await panel.click('dialog.type-chooser [data-act="pick-type"][data-type="document"]');
+  await panel.waitForSelector('dialog.dlg #entry-form');
+  await panel.fill('dialog.dlg input[name="title"]', 'DNI de Ada');
+  await panel.fill('dialog.dlg input[name="documentType"]', 'DNI');
+  await panel.fill('dialog.dlg input[name="documentNumber"]', '12345678A');
+  await panel.fill('dialog.dlg input[name="documentHolder"]', 'Ada Lovelace');
+  await panel.setInputFiles('#entry-file', { name: 'dni.txt', mimeType: 'text/plain', buffer: Buffer.from('Hola documento') });
+  await panel.waitForFunction(() => /dni\.txt/.test(document.getElementById('entry-file-info')?.textContent || ''));
+  await panel.click('dialog.dlg button[type=submit]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await sleep(300);
+  assert.match(await panel.textContent('.entries-card'), /DNI de Ada/);
+  // Abrir detalle y descargar
+  await panel.locator('.entry-row', { hasText: 'DNI de Ada' }).locator('.erow').click();
+  await panel.waitForSelector('dialog.detail-dlg');
+  assert.match(await panel.textContent('dialog.detail-dlg'), /dni\.txt/);
+  const [dl] = await Promise.all([panel.waitForEvent('download'), panel.click('dialog.detail-dlg [data-act="detail-download"]')]);
+  const content = await readFile(await dl.path(), 'utf8');
+  assert.equal(content, 'Hola documento');
+  await shot(panel, '21-panel-documento');
+  // Editar conserva el archivo adjunto
+  await panel.click('dialog.detail-dlg [data-act="detail-edit"]');
+  await panel.waitForSelector('dialog.dlg #entry-form');
+  assert.match(await panel.textContent('#entry-file-info'), /dni\.txt/);
+  await panel.click('dialog.dlg [data-act="close"]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  // Buscar y filtrar por tipo
+  await panel.fill('#main-search', 'DNI de Ada');
+  await sleep(350);
+  assert.equal(await panel.locator('.entries-card .entry-row').count(), 1);
+  await panel.fill('#main-search', '');
+  await sleep(350);
+  await panel.click('[data-act="set-cat"][data-cat="type:card"]');
+  await sleep(250);
+  assert.equal(await panel.locator('.entries-card .entry-row').count(), 1);
+  assert.match(await panel.textContent('.entries-card'), /Tarjeta bancaria/);
+  await panel.click('[data-act="set-cat"][data-cat="all"]');
+  await sleep(250);
+});
+
+await step('panel: papelera (mover, 30 días, restaurar, eliminar definitivamente y vaciar)', async () => {
+  // Mover tarjeta a la papelera
+  await panel.click('.nav-item[data-folder="Archivo"]');
+  await panel.waitForSelector('.entries-card .entry-row');
+  await panel.locator('.entry-row', { hasText: 'Tarjeta bancaria' }).locator('[data-act="delete"]').click();
+  await panel.waitForSelector('dialog.dlg [data-act="ok"]');
+  assert.match(await panel.textContent('dialog.dlg'), /papelera/i);
+  await panel.click('dialog.dlg [data-act="ok"]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await sleep(400);
+  assert.equal(await panel.locator('.entries-card .entry-row', { hasText: 'Tarjeta bancaria' }).count(), 0);
+  // Ver en la papelera: días restantes y restaurar
+  await panel.click('.nav-item[data-view="trash"]');
+  await panel.waitForSelector('.trash-row');
+  const trashText = await panel.textContent('.entries-card');
+  assert.match(trashText, /Tarjeta bancaria/);
+  assert.match(trashText, /quedan 30 días/);
+  await shot(panel, '22-panel-papelera');
+  await panel.locator('.trash-row', { hasText: 'Tarjeta bancaria' }).locator('[data-act="restore"]').click();
+  await panel.waitForFunction(() => !document.querySelector('.trash-row'));
+  await sleep(300);
+  await panel.click('.nav-item[data-folder="Archivo"]');
+  await panel.waitForSelector('.entries-card .entry-row');
+  assert.match(await panel.textContent('.entries-card'), /Tarjeta bancaria/);
+  // Eliminar definitivamente un contacto
+  await panel.click('.nav-item[data-view="passwords"]');
+  await panel.waitForSelector('.entries-card .entry-row');
+  await panel.locator('.entry-row', { hasText: 'Juan Pérez' }).locator('[data-act="delete"]').click();
+  await panel.waitForSelector('dialog.dlg [data-act="ok"]');
+  await panel.click('dialog.dlg [data-act="ok"]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await sleep(300);
+  await panel.click('.nav-item[data-view="trash"]');
+  await panel.waitForSelector('.trash-row');
+  await panel.locator('.trash-row', { hasText: 'Juan Pérez' }).locator('[data-act="delete-forever"]').click();
+  await panel.waitForSelector('dialog.dlg [data-act="ok"]');
+  await panel.click('dialog.dlg [data-act="ok"]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await panel.waitForFunction(() => !document.querySelector('.trash-row'));
+  // Vaciar papelera con una nota
+  await panel.click('.nav-item[data-folder="Archivo"]');
+  await panel.waitForSelector('.entries-card .entry-row');
+  await panel.locator('.entry-row', { hasText: 'Claves del banco' }).locator('[data-act="delete"]').click();
+  await panel.waitForSelector('dialog.dlg [data-act="ok"]');
+  await panel.click('dialog.dlg [data-act="ok"]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await sleep(300);
+  await panel.click('.nav-item[data-view="trash"]');
+  await panel.waitForSelector('.trash-row');
+  await panel.click('[data-act="empty-trash"]');
+  await panel.waitForSelector('dialog.dlg [data-act="ok"]');
+  await panel.click('dialog.dlg [data-act="ok"]');
+  await panel.waitForSelector('dialog.dlg', { state: 'detached' });
+  await panel.waitForFunction(() => !document.querySelector('.trash-row'));
+  assert.match(await panel.textContent('.entries-card'), /papelera está vacía/i);
+  // La papelera no afecta a la búsqueda de credenciales del sitio
+  const siteLookup = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'vp:known-emails' }));
+  assert.equal(siteLookup.ok, true);
+  assert.ok((siteLookup.emails || []).some((e) => e.email === 'ada@gmail.com'));
+});
+
+await step('aviso de guardar: sobrevive a una recarga tras pulsar Entrar y permite guardar', async () => {
+  // Tras las pruebas de nube el panel puede quedar bloqueado: lo desbloqueamos para comprobar el guardado real.
+  await chooseCreateGate();
+  if (await panel.locator('#gate-pass').count()) {
+    await panel.fill('#gate-pass', MASTER);
+    await panel.click('#gate-form button[type=submit]');
+    await panel.waitForSelector('.shell .side', { timeout: 10000 });
+  }
+  await site.goto(`${BASE}/login-lento.html`);
+  await site.fill('#identifier', 'lento@example.com');
+  await site.fill('#password', 'Clave-Lenta-77!');
+  await site.press('#password', 'Enter');
+  // El aviso aparece antes de que la web navegue (a los ~450 ms).
+  await site.waitForFunction(() => {
+    const h = document.getElementById('vp-root');
+    const el = h && h.shadowRoot && h.shadowRoot.querySelector('.vp-save');
+    return !!(el && /lento@example\.com/.test(el.textContent || ''));
+  }, null, { timeout: 5000 });
+  await shot(site, '18-aviso-guardar-antes-recarga');
+  await site.waitForURL('**/login-lento-ok.html', { timeout: 8000 });
+  // Tras la recarga/navegación el aviso debe reaparecer con la credencial pendiente y poder guardarse.
+  await site.waitForFunction(() => {
+    const h = document.getElementById('vp-root');
+    const el = h && h.shadowRoot && h.shadowRoot.querySelector('.vp-save');
+    const btn = el && el.querySelector('[data-act="yes"]');
+    return !!(el && /lento@example\.com/.test(el.textContent || '') && btn && !btn.disabled);
+  }, null, { timeout: 8000 });
+  await sleep(300);
+  await shot(site, '19-aviso-guardar-tras-recarga');
+  await site.evaluate(() => { document.getElementById('vp-root').shadowRoot.querySelector('.vp-save [data-act="yes"]').click(); });
+  await sleep(1000);
+  const saved = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'vp:list', query: '', category: 'all' }));
+  assert.ok(saved && saved.ok, 'la bóveda debe estar accesible para comprobar el guardado');
+  assert.ok((saved.entries || []).some((e) => e.username === 'lento@example.com' && e.password === 'Clave-Lenta-77!'), 'la credencial debe quedar guardada tras la recarga');
+});
+
+await step('sin errores de consola no controlados', async () => {
+  assert.deepEqual(errors, []);
+});
+
+console.log(`\n${passed} pasos OK, ${failed} fallidos`);
+if (failed) process.exitCode = 1;
+await context.close().catch(() => {});
+server.close();
+await (await import('node:fs/promises')).rm(userDir, { recursive: true, force: true }).catch(() => {});

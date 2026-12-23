@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>Sign in to GitHub · GitHub</title>
+<style>
+ body{font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3;margin:0;display:grid;place-items:center;min-height:100vh}
+ .box{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:28px;width:340px}
+ h1{font-size:20px;text-align:center;margin:0 0 20px}
+ label{display:block;font-size:13px;margin:12px 0 5px}
+ input{display:block;width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #30363d;border-radius:6px;background:#0d1117;color:#fff;font-size:14px}
+ button{width:100%;margin-top:18px;background:#238636;color:#fff;border:0;border-radius:6px;padding:10px;font-size:14px;font-weight:600;cursor:pointer}
+</style></head><body>
+<main class="box">
+  <h1>Sign in to GitHub</h1>
+  <form id="login" action="/session" method="post">
+    <label for="login_field">Email or username</label>
+    <input type="text" name="login" id="login_field" autocomplete="username" required>
+    <label for="password">Password</label>
+    <input type="password" name="password" id="password" autocomplete="current-password" required>
+    <button type="submit">Sign in</button>
+  </form>
+</main>
+<script>
+  document.getElementById('login').addEventListener('submit', function (e) {
+    e.preventDefault();
+    document.querySelector('.box').innerHTML = '<h1>Signed in as ' + document.getElementById('login_field').value + '</h1>';
+  });
+</script>
+</body></html>

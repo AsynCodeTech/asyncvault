@@ -1,0 +1,4 @@
+# Capturas generadas por tests/e2e.mjs
+tests/shots/
+node_modules/
+.DS_Store

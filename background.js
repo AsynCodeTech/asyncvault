@@ -1,0 +1,3454 @@
+/* AsyncVault · service worker autocontenido.
+ * GENERADO por scripts/build-background.mjs: no editar a mano; editar
+ * background.core.js o lib/*.js y volver a ejecutar el script.
+ * Se concatena todo en un solo archivo para que Chrome registre el service
+ * worker sin depender de importScripts ni de módulos ES.
+ */
+
+/* ---- lib/util.js ---- */
+'use strict';
+
+/** Utilidades sin dependencias, compartidas por todas las vistas. */
+(function () {
+  const enc = new TextEncoder();
+
+  /** sha256(hex) de una cadena. */
+  async function sha256Hex(text) {
+    const buf = await crypto.subtle.digest('SHA-256', enc.encode(text));
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function bytesToB64(bytes) {
+    let s = '';
+    for (const b of bytes) s += String.fromCharCode(b);
+    return btoa(s);
+  }
+
+  function b64ToBytes(b64) {
+    const s = atob(b64);
+    const out = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out;
+  }
+
+  function bytesToHex(bytes) {
+    return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function hexToBytes(hex) {
+    const out = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+    return out;
+  }
+
+  /** Formato de fecha relativo en español. */
+  function timeAgo(ts) {
+    if (!ts) return 'nunca';
+    const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+    if (s < 45) return 'hace un momento';
+    const m = Math.round(s / 60);
+    if (m < 60) return `hace ${m} min`;
+    const h = Math.round(m / 60);
+    if (h < 24) return `hace ${h} h`;
+    const d = Math.round(h / 24);
+    if (d === 1) return 'ayer';
+    if (d < 30) return `hace ${d} días`;
+    return new Date(ts).toLocaleDateString('es', { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  function fmtDate(ts) {
+    if (!ts) return '—';
+    return new Date(ts).toLocaleDateString('es', { day: 'numeric', month: 'long', year: 'numeric' });
+  }
+
+  function fmtDateTime(ts) {
+    if (!ts) return '—';
+    return new Date(ts).toLocaleString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+
+  /**
+   * Sitio legible a partir de una URL o dominio.
+   * "https://www.accounts.google.com/x" -> "google.com"
+   */
+  function hostnameOf(input) {
+    if (!input) return '';
+    let s = String(input).trim();
+    if (!s) return '';
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) {
+      // Un texto sin esquema: solo lo tratamos como dominio si lo parece.
+      if (!/^[\w-]+(\.[\w-]+)+/.test(s) && !/^localhost(:\d+)?/i.test(s)) return '';
+      s = 'https://' + s;
+    }
+    try {
+      return new URL(s).hostname.replace(/^www\./i, '').toLowerCase();
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Host que usa la bóveda para agrupar credenciales. Igual que hostnameOf,
+   * pero los hosts "locales" (IP, localhost, *.local, *.test, sin punto)
+   * conservan el puerto: así varios servidores en 127.0.0.1:PUERTO no chocan.
+   */
+  function hostFromUrl(input) {
+    if (!input) return '';
+    let s = String(input).trim();
+    if (!s) return '';
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) {
+      if (!/^[\w-]+(\.[\w-]+)+/.test(s) && !/^localhost(:\d+)?/i.test(s)) return '';
+      s = 'https://' + s;
+    }
+    try {
+      const u = new URL(s);
+      if (!/^https?:$/.test(u.protocol)) return '';
+      const h = u.hostname.replace(/^www\./i, '').toLowerCase();
+      const local = /^(\d{1,3}\.){3}\d{1,3}$/.test(h) || h === 'localhost' || /\.(local|test|localhost)$/.test(h) || !h.includes('.');
+      return local && u.port ? `${h}:${u.port}` : h;
+    } catch {
+      return '';
+    }
+  }
+
+  function isValidHttpUrl(input) {
+    try {
+      const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(input) ? input : 'https://' + input);
+      return /^https?:$/.test(u.protocol) && !!u.hostname;
+    } catch {
+      return false;
+    }
+  }
+
+  function normalizeUrl(input) {
+    const s = String(input || '').trim();
+    if (!s) return '';
+    return /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : 'https://' + s;
+  }
+
+  /** "https://www.google.com/accounts" -> "google.com/accounts" */
+  function shortUrl(input) {
+    try {
+      const u = new URL(normalizeUrl(input));
+      const host = u.hostname.replace(/^www\./i, '');
+      const path = u.pathname === '/' ? '' : u.pathname.replace(/\/$/, '');
+      return host + path;
+    } catch {
+      return String(input || '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '');
+    }
+  }
+
+  /** Paleta estable para avatares por hash de texto. */
+  const TONES = ['#2C68F6', '#7C5CFC', '#0E9E8E', '#D9730D', '#C2417A', '#3B82F6', '#16A085', '#B45309', '#6D28D9', '#2563EB', '#DB2777', '#0D9488'];
+  const SPECIAL_TONES = {
+    google: ['#4285F4', 'G'], github: ['#24292F', 'G'], apple: ['#1D1D1F', 'A'], microsoft: ['#0078D4', 'M'],
+    facebook: ['#1877F2', 'F'], instagram: ['#C13584', 'I'], x: ['#111', 'X'], twitter: ['#1D9BF0', 'T'],
+    amazon: ['#FF9900', 'A'], netflix: ['#E50914', 'N'], spotify: ['#1DB954', 'S'], linkedin: ['#0A66C2', 'L'],
+    telegram: ['#229ED9', 'T'], whatsapp: ['#25D366', 'W'], steam: ['#1B2838', 'S'], discord: ['#5865F2', 'D'],
+    reddit: ['#FF4500', 'R'], paypal: ['#003087', 'P'], dropbox: ['#0061FF', 'D'], notion: ['#111', 'N'],
+    figma: ['#A259FF', 'F'], slack: ['#4A154B', 'S'], gitlab: ['#FC6D26', 'G'], bitbucket: ['#0052CC', 'B'],
+    cloudflare: ['#F38020', 'C'], openai: ['#10A37F', 'O'], anthropic: ['#D97757', 'A'],
+  };
+
+  function hashHue(text) {
+    let h = 0;
+    for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0;
+    return Math.abs(h);
+  }
+
+  function siteTone(text) {
+    return TONES[hashHue(String(text || '?')) % TONES.length];
+  }
+
+  /** Nombre base del dominio: "accounts.google.com" -> "google". */
+  function baseName(host) {
+    // Un host local con puerto (127.0.0.1:8080, localhost:3000) es su propio nombre.
+    const h = String(host || '').toLowerCase().replace(/^www\./, '');
+    if (/^[^:]+:\d+$/.test(h) && (/^(\d{1,3}\.){3}\d{1,3}$/.test(h.split(':')[0]) || h.startsWith('localhost:') || !h.split(':')[0].includes('.'))) return h;
+    const parts = h.split('.').filter(Boolean);
+    if (!parts.length) return '';
+    if (parts.length === 1) return parts[0];
+    const two = ['co', 'com', 'org', 'net', 'gov', 'edu', 'gob', 'ac'];
+    if (parts.length >= 3 && two.includes(parts[parts.length - 2])) return parts[parts.length - 3];
+    return parts[parts.length - 2];
+  }
+
+  function siteLetter(name) {
+    const base = String(name || '?').replace(/^www\./i, '').trim();
+    const ch = base.charAt(0).toUpperCase();
+    return /[A-ZÁÉÍÓÚÑ0-9]/.test(ch) ? ch : '#';
+  }
+
+  function initialOf(name) {
+    const s = String(name || '').trim();
+    if (!s) return '?';
+    return s.replace(/^www\./i, '').charAt(0).toUpperCase();
+  }
+
+  function fileToDataUrl(file, maxBytes = 64 * 1024) {
+    return new Promise((resolve, reject) => {
+      if (file.size > maxBytes) {
+        reject(new Error('La imagen es demasiado grande (máx. 48 KB).'));
+        return;
+      }
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result));
+      r.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+      r.readAsDataURL(file);
+    });
+  }
+
+  function debounce(fn, ms = 120) {
+    let t;
+    return (...args) => {
+      clearTimeout(t);
+      t = setTimeout(() => fn(...args), ms);
+    };
+  }
+
+  function uid() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    return 'id-' + bytesToHex(crypto.getRandomValues(new Uint8Array(8)));
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Contraseñas sugeridas según las reglas que pide la página            */
+  /* ------------------------------------------------------------------ */
+  const PW_LOWER = 'abcdefghijkmnopqrstuvwxyz';
+  const PW_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const PW_DIGITS = '23456789';
+  const PW_SYMBOLS = '!@#$%&*?-_=+.:';
+
+  function pwRandomIndex(max) {
+    if (!(max > 0)) return 0;
+    const limit = Math.floor(0x100000000 / max) * max;
+    const buf = new Uint32Array(1);
+    let v;
+    do { crypto.getRandomValues(buf); v = buf[0]; } while (v >= limit);
+    return v % max;
+  }
+
+  function expandRegexClass(body) {
+    const set = new Set();
+    for (let i = 0; i < body.length; i++) {
+      let ch = body[i];
+      if (ch === '\\' && i + 1 < body.length) {
+        const nx = body[++i];
+        if (nx === 'd') { for (let c = 48; c <= 57; c++) set.add(String.fromCharCode(c)); continue; }
+        if (nx === 'w') { for (const c of 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_') set.add(c); continue; }
+        if (nx === 's') continue;
+        ch = nx;
+      }
+      if (body[i + 1] === '-' && i + 2 < body.length) {
+        let end = body[i + 2];
+        if (end === '\\' && i + 3 < body.length) end = body[i + 3];
+        const a = ch.charCodeAt(0), b = end.charCodeAt(0);
+        if (a > 0 && b >= a && b - a < 128) {
+          for (let c = a; c <= b; c++) set.add(String.fromCharCode(c));
+          i = body[i + 2] === '\\' ? i + 3 : i + 2;
+          continue;
+        }
+      }
+      set.add(ch);
+    }
+    return set;
+  }
+
+  /**
+   * Interpreta las reglas de contraseña declaradas en un campo (minlength,
+   * maxlength, pattern) y en el texto de ayuda del formulario.
+   * Devuelve una política normalizada con `length` (longitud sugerida:
+   * el mínimo pedido por la página; 16 por defecto) y las clases de caracteres.
+   */
+  function parsePasswordPolicy(attrs = {}, rawText = '') {
+    const raw = String(rawText || '');
+    const text = raw.toLowerCase();
+    const pattern = String((attrs && attrs.pattern) || '');
+    const policy = {
+      minLength: 0, maxLength: 0, length: 0,
+      lower: true, upper: true, digits: true, symbols: true,
+      symbolChars: PW_SYMBOLS, noSpaces: true, pattern,
+    };
+    const readNum = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; };
+    const minAttr = readNum(attrs && (attrs.minLength ?? attrs.minlength));
+    const maxAttr = readNum(attrs && (attrs.maxLength ?? attrs.maxlength));
+    if (minAttr && minAttr <= 256) policy.minLength = Math.max(policy.minLength, minAttr);
+    if (maxAttr && maxAttr <= 1024) policy.maxLength = maxAttr;
+
+    const afterIsClass = (idx) => /^\s*(?:may[uú]scul|min[uú]scul|n[uú]mero|d[ií]gitos?|s[ií]mbolos?|simbolos?|signos?|letras?(?:\s+y\s+(?:n[uú]meros?|d[ií]gitos?))?|uppercase|lowercase|digits?|symbols?|special|especial|car[aá]cter\s+especial)/i.test(raw.slice(idx, idx + 28));
+    const applyMin = (idx, value) => {
+      if (!value || value < 1 || value > 256) return;
+      if (afterIsClass(idx)) return;
+      policy.minLength = Math.max(policy.minLength, value);
+    };
+    const tryRange = (m) => {
+      if (!m || m[2] === undefined) return false;
+      const a = Number(m[1]), b = Number(m[2]);
+      if (!(a > 0 && b >= a && b <= 1024)) return false;
+      applyMin(m.index + m[0].length, a);
+      if (!policy.maxLength || b < policy.maxLength) policy.maxLength = b;
+      return true;
+    };
+    let m;
+    // "mínimo 8", "al menos 8", "at least 8", "min. 8", ">= 8"
+    for (const re of [
+      /(?:m[ií]n(?:imo)?|m[ií]n\.|al menos|minimum|at least|\bmin\b)\s*:?\s*(?:de\s*)?(\d{1,3})/gi,
+      /(?:>=?)\s*(\d{1,3})/g,
+    ]) {
+      while ((m = re.exec(raw))) applyMin(m.index + m[0].length, Number(m[1]));
+    }
+    // rangos: "entre 8 y 20", "de 8 a 20", "8-20 caracteres"
+    for (const re of [
+      /(?:entre|between)\s+(\d{1,3})\s+(?:y|and|a|to|-|–)\s+(\d{1,3})/gi,
+      /\bde\s+(\d{1,3})\s+a\s+(\d{1,3})\b/gi,
+      /(\d{1,3})\s*(?:a|-|–)\s*(\d{1,3})\s*(?:caracteres|characters|chars|letras|d[ií]gitos)/gi,
+    ]) {
+      while ((m = re.exec(raw))) {
+        const a = Number(m[1]), b = Number(m[2]);
+        if (!(a > 0 && b >= a && b <= 1024)) continue;
+        const before = raw.slice(Math.max(0, m.index - 24), m.index).toLowerCase();
+        const after = raw.slice(m.index + m[0].length, m.index + m[0].length + 24).toLowerCase();
+        // "de 6 a 8 letras" no es una longitud: exige contexto de caracteres/contraseña.
+        const hasCharsWord = /(?:caracteres|characters|chars|letras|d[ií]gitos)/i.test(m[0]);
+        const ctxOk = hasCharsWord
+          || /(?:entre|between)\s*$/.test(before)
+          || /(?:contrase[nñ]a|password|clave|m[ií]nimo|al menos|m[aá]ximo|car[aá]cter)/.test(before)
+          || /^\s*(?:caracteres|characters|chars)/.test(after);
+        if (!ctxOk) continue;
+        applyMin(m.index + m[0].length, a);
+        if (!policy.maxLength || b < policy.maxLength) policy.maxLength = b;
+      }
+    }
+    for (const re of [
+      /(\d{1,3})\s*(?:caracteres|characters|chars|letras|d[ií]digitos)\s*(?:como\s+)?(?:m[ií]n(?:imo)?|minimum)/gi,
+    ]) {
+      while ((m = re.exec(raw))) applyMin(m.index + m[0].length, Number(m[1]));
+    }
+    // "8 o más caracteres", "8+", "8 caracteres"
+    for (const re of [
+      /(\d{1,3})\s*(?:o\s+m[aá]s|or\s+more|\+)\s*(?:caracteres|characters|chars)?/gi,
+      /(\d{1,3})\s+caracteres\b/gi,
+      /(\d{1,3})\s+(?:characters|chars)\b/gi,
+      /(\d{1,3})\s*(?:caracteres|characters|chars|letras|d[ií]digitos)\s*(?:como\s+)?(?:m[ií]n(?:imo)?|minimum)/gi,
+    ]) {
+      while ((m = re.exec(raw))) {
+        const idx = m.index;
+        const before = raw.slice(Math.max(0, idx - 40), idx).toLowerCase();
+        if (/(?:m[aá]x(?:imo)?|m[aá]x\.|hasta|maximum|at most|\bmax\b|no\s+m[aá]s\s+de|up\s+to)\s*:?\s*(?:de\s*)?$/.test(before)) continue;
+        // Segunda cota de un rango ("entre 8 y 20 caracteres", "de 8 a 16 caracteres"): es el máximo, no el mínimo.
+        if (/(?:entre|between)\s+\d{1,3}\s+(?:y|and|a|to|-|–)\s*$/.test(before)) continue;
+        if (/(?:de\s+)?\d{1,3}\s*(?:a|-|–)\s*$/.test(before)) continue;
+        applyMin(idx + m[0].length, Number(m[1]));
+      }
+    }
+    // máximo
+    for (const re of [
+      /(?:m[aá]x(?:imo)?|m[aá]x\.|como\s+m[aá]ximo|maximum|at most|\bmax\b|hasta)\s*:?\s*(?:de\s*)?(\d{1,3})/gi,
+      /(\d{1,3})\s*(?:caracteres|characters|chars)\s*(?:como\s+)?m[aá]x(?:imo)?/gi,
+      /(?:no\s+m[aá]s\s+de|up\s+to)\s+(\d{1,3})/gi,
+    ]) {
+      while ((m = re.exec(raw))) {
+        const v = Number(m[1]);
+        if (v > 0 && (!policy.maxLength || v < policy.maxLength)) policy.maxLength = v;
+      }
+    }
+
+    const mentionsUpper = /may[uú]scul|uppercase|upper[-\s]?case/.test(text);
+    const mentionsLower = /min[uú]scul|lowercase|lower[-\s]?case/.test(text);
+    const mentionsDigit = /n[uú]mero|d[ií]gito|\bdigit|0-9/.test(text);
+    const mentionsSymbol = /s[ií]mbolo|simbolo|special|especial|signo|puntuaci[oó]n|no\s+alfanum|car[aá]cter(?:es)?\s+especial/.test(text);
+    const mentionsAlnum = /alfanum[eé]ric|alphanumeric|letras?\s+y\s+n[uú]meros?|letters?\s+and\s+(?:numbers|digits)/.test(text);
+    const onlyNumbers = /solo\s+(?:n[uú]meros|d[ií]gitos)|only\s+(?:numbers|digits)|numer(?:ic|ica)\s+only/.test(text);
+    const onlyLetters = /solo\s+letras(?!\s+y\s+(?:n[uú]meros?|d[ií]gitos?|signos?|s[ií]mbolos?))|letters?\s+only|solo\s+caracteres\s+alfab/.test(text);
+    const noSymbols = /(?:sin|no\s+(?:uses?|usar|incluir|se\s+permiten?)|without)\s+(?:los\s+)?(?:s[ií]mbolos?|simbolos?|signos?|caracteres\s+especiales|special\s+characters)/.test(text)
+      || /solo\s+(?:alfanum[eé]ric|letras|n[uú]meros)|only\s+(?:alphanumeric|letters|numbers)/.test(text);
+
+    if (onlyNumbers) {
+      policy.lower = false; policy.upper = false; policy.digits = true; policy.symbols = false;
+    } else if (onlyLetters) {
+      policy.lower = true; policy.upper = true; policy.digits = false; policy.symbols = false;
+    } else {
+      if (mentionsAlnum && !mentionsSymbol) policy.symbols = false;
+      if (mentionsUpper) policy.upper = true;
+      if (mentionsLower) policy.lower = true;
+      if (mentionsDigit) policy.digits = true;
+      if (mentionsSymbol) policy.symbols = true;
+      if (noSymbols) policy.symbols = false;
+    }
+
+    if (pattern) {
+      const classRe = /\[(\^?)((?:\\.|[^\]])*)\]/g;
+      const allowed = new Set();
+      let hasAllowedClass = false;
+      let symPool = '';
+      let cm;
+      while ((cm = classRe.exec(pattern))) {
+        const neg = cm[1] === '^';
+        const body = cm[2];
+        if (neg) {
+          if (/A-Z|a-z|0-9|\\d|\\w/.test(body)) policy.symbols = true;
+          continue;
+        }
+        const chars = expandRegexClass(body);
+        let hasL = false, hasU = false, hasD = false;
+        for (const ch of chars) {
+          if (/[a-z]/.test(ch)) hasL = true;
+          else if (/[A-Z]/.test(ch)) hasU = true;
+          else if (/[0-9]/.test(ch)) hasD = true;
+          else if (!/\s/.test(ch)) symPool += ch;
+        }
+        const before = pattern.slice(0, cm.index);
+        const inLook = /\(\?[=!][^)]*$/.test(before);
+        if (inLook) {
+          if (hasL) policy.lower = true;
+          if (hasU) policy.upper = true;
+          if (hasD) policy.digits = true;
+          if (symPool) policy.symbols = true;
+        } else {
+          hasAllowedClass = true;
+          for (const ch of chars) allowed.add(ch);
+        }
+      }
+      if (hasAllowedClass && allowed.size) {
+        let l = false, u = false, d = false, syms = '';
+        for (const ch of allowed) {
+          if (/[a-z]/.test(ch)) l = true;
+          else if (/[A-Z]/.test(ch)) u = true;
+          else if (/[0-9]/.test(ch)) d = true;
+          else if (!/\s/.test(ch)) syms += ch;
+        }
+        policy.lower = l; policy.upper = u; policy.digits = d; policy.symbols = !!syms;
+        if (syms) policy.symbolChars = syms;
+      } else {
+        if (/\\d/.test(pattern)) policy.digits = true;
+        if (/\\W|\\S/.test(pattern)) policy.symbols = true;
+      }
+      if (policy.symbols && symPool && !hasAllowedClass) {
+        const uniq = [...new Set(symPool)].join('');
+        if (uniq) policy.symbolChars = uniq;
+      }
+      const exact = /\{(\d+)\}/.exec(pattern);
+      if (exact) {
+        const n = Number(exact[1]);
+        if (n > 0 && n <= 256) { policy.minLength = Math.max(policy.minLength, n); policy.maxLength = n; }
+      } else if ((m = /\{(\d+),(\d*)\}/.exec(pattern))) {
+        const a = Number(m[1]);
+        if (a > 0 && a <= 256) policy.minLength = Math.max(policy.minLength, a);
+        if (m[2] !== '') {
+          const b = Number(m[2]);
+          if (b > 0 && b <= 1024 && (!policy.maxLength || b < policy.maxLength)) policy.maxLength = b;
+        }
+      }
+    }
+
+    if (policy.symbolChars) policy.symbolChars = [...new Set(String(policy.symbolChars).replace(/[A-Za-z0-9\s]/g, ''))].join('') || PW_SYMBOLS;
+    const classCount = [policy.lower, policy.upper, policy.digits, policy.symbols].filter(Boolean).length;
+    let len = policy.minLength > 0 ? policy.minLength : 16;
+    if (policy.maxLength > 0 && len > policy.maxLength) len = policy.maxLength;
+    if (len < classCount && policy.maxLength > 0) len = Math.min(classCount, policy.maxLength);
+    else if (len < classCount) len = classCount;
+    if (len < 1) len = 1;
+    if (len > 256) len = 256;
+    policy.length = len;
+    return policy;
+  }
+
+  /** Genera una contraseña aleatoria que cumple la política indicada. */
+  function generatePasswordFromPolicy(policy) {
+    const p = policy || {};
+    const sets = [];
+    if (p.lower !== false) sets.push(PW_LOWER);
+    if (p.upper !== false) sets.push(PW_UPPER);
+    if (p.digits !== false) sets.push(PW_DIGITS);
+    if (p.symbols !== false) {
+      const syms = String(p.symbolChars || PW_SYMBOLS).replace(/[A-Za-z0-9\s]/g, '');
+      sets.push(syms || PW_SYMBOLS);
+    }
+    if (!sets.length) sets.push(PW_LOWER);
+    let length = Math.min(256, Math.max(1, Number(p.length) || Number(p.minLength) || 16));
+    if (Number(p.maxLength) > 0 && length > Number(p.maxLength)) length = Number(p.maxLength);
+    if (sets.length > length) sets.length = length;
+    let patternRe = null;
+    if (p.pattern) { try { patternRe = new RegExp('^(?:' + p.pattern + ')$'); } catch { patternRe = null; } }
+    let last = '';
+    for (let attempt = 0; attempt < 500; attempt++) {
+      const alphabet = sets.join('');
+      const chars = sets.map((set) => set[pwRandomIndex(set.length)]);
+      while (chars.length < length) chars.push(alphabet[pwRandomIndex(alphabet.length)]);
+      for (let i = chars.length - 1; i > 0; i--) {
+        const j = pwRandomIndex(i + 1);
+        [chars[i], chars[j]] = [chars[j], chars[i]];
+      }
+      const pw = chars.slice(0, length).join('');
+      last = pw;
+      if (!patternRe || patternRe.test(pw)) return pw;
+    }
+    return last;
+  }
+
+  /** Metadatos de los tipos de elemento de la bóveda (compartidos por panel y popup). */
+  const ENTRY_TYPE_INFO = {
+    password: { label: 'Contraseña', plural: 'Contraseñas', icon: 'keyRound' },
+    passkey: { label: 'Passkey', plural: 'Passkeys', icon: 'fingerprint' },
+    note: { label: 'Nota segura', plural: 'Notas seguras', icon: 'fileText' },
+    card: { label: 'Tarjeta', plural: 'Tarjetas', icon: 'creditCard' },
+    contact: { label: 'Contacto', plural: 'Contactos', icon: 'userRound' },
+    document: { label: 'Documento', plural: 'Documentos', icon: 'fileText' },
+  };
+  function entryTypeInfo(type) {
+    return ENTRY_TYPE_INFO[type] || ENTRY_TYPE_INFO.password;
+  }
+  function formatBytes(n) {
+    const v = Number(n) || 0;
+    if (v < 1024) return `${v} B`;
+    if (v < 1024 * 1024) return `${(v / 1024).toFixed(v < 10240 ? 1 : 0)} KB`;
+    return `${(v / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  function maskCardNumber(num) {
+    const d = String(num || '').replace(/\D/g, '');
+    if (!d) return '';
+    const last = d.slice(-4);
+    return d.length > 4 ? `•••• •••• •••• ${last}` : last;
+  }
+  function maskDocument(num) {
+    const s = String(num || '');
+    if (s.length <= 4) return s;
+    return '••••' + s.slice(-4);
+  }
+
+  /* ---------- sugerencias de dominio para correos ---------- */
+  // Dominios más habituales; se ofrecen al escribir «@» (o parte del dominio)
+  // en las pantallas de inicio de sesión y registro.
+  const EMAIL_DOMAINS = [
+    'gmail.com', 'outlook.com', 'hotmail.com', 'yahoo.com',
+    'icloud.com', 'live.com', 'protonmail.com', 'gmx.com',
+  ];
+
+  /** Devuelve los correos completos sugeridos para lo escrito (p. ej. «ana» o «ana@g»). */
+  function emailSuggestions(value) {
+    const raw = String(value == null ? '' : value);
+    if (!raw || /\s/.test(raw)) return [];
+    const at = raw.indexOf('@');
+    if (at === -1) {
+      // Aún sin «@»: se proponen los dominios para lo que lleva escrito.
+      return EMAIL_DOMAINS.map((domain) => raw + '@' + domain);
+    }
+    if (at <= 0) return [];
+    if (raw.indexOf('@', at + 1) !== -1) return [];
+    const local = raw.slice(0, at);
+    const typed = raw.slice(at + 1).toLowerCase();
+    const out = [];
+    for (const domain of EMAIL_DOMAINS) {
+      if (domain !== typed && domain.startsWith(typed)) out.push(local + '@' + domain);
+    }
+    return out;
+  }
+
+  let emailSuggestSeq = 0;
+  /**
+   * Conecta un <input type="email"> con un desplegable de dominios sugeridos.
+   * Teclado: ↑/↓ para elegir, Enter/Tab para completar, Esc para cerrar.
+   */
+  function attachEmailSuggest(input) {
+    if (!input || input.dataset.emailSuggest === '1') return null;
+    if (!input.parentNode) return null;
+    input.dataset.emailSuggest = '1';
+    if (!input.getAttribute('autocomplete')) input.setAttribute('autocomplete', 'email');
+    input.setAttribute('spellcheck', 'false');
+    input.setAttribute('autocapitalize', 'off');
+    input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-expanded', 'false');
+
+    const host = document.createElement('span');
+    host.className = 'email-suggest-host';
+    input.parentNode.insertBefore(host, input);
+    host.appendChild(input);
+
+    const list = document.createElement('span');
+    list.className = 'email-suggest';
+    list.id = `email-suggest-${++emailSuggestSeq}`;
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('aria-label', 'Dominios sugeridos');
+    list.hidden = true;
+    host.appendChild(list);
+    input.setAttribute('aria-controls', list.id);
+
+    let items = [];
+    let active = -1;
+
+    function close() {
+      if (list.hidden && !list.children.length) return;
+      list.hidden = true;
+      list.textContent = '';
+      items = [];
+      active = -1;
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+    }
+
+    function markActive() {
+      const opts = [...list.children];
+      opts.forEach((el, i) => {
+        el.classList.toggle('is-active', i === active);
+        el.setAttribute('aria-selected', i === active ? 'true' : 'false');
+      });
+      if (active >= 0 && opts[active]) {
+        input.setAttribute('aria-activedescendant', opts[active].id);
+        opts[active].scrollIntoView?.({ block: 'nearest' });
+      } else {
+        input.removeAttribute('aria-activedescendant');
+      }
+    }
+
+    function paint() {
+      const next = emailSuggestions(input.value);
+      if (!next.length) { close(); return; }
+      items = next;
+      if (active >= items.length) active = -1;
+      list.textContent = '';
+      items.forEach((email, i) => {
+        const opt = document.createElement('span');
+        opt.className = 'email-suggest-item';
+        opt.id = `${list.id}-${i}`;
+        opt.dataset.value = email;
+        opt.title = email;
+        opt.setAttribute('role', 'option');
+        opt.setAttribute('aria-selected', i === active ? 'true' : 'false');
+        opt.textContent = email;
+        list.appendChild(opt);
+      });
+      list.hidden = false;
+      input.setAttribute('aria-expanded', 'true');
+      // Siempre hacia abajo, pero acotada al espacio visible bajo el campo para
+      // que no la recorte el borde inferior del popup (con scroll interno).
+      const rect = input.getBoundingClientRect();
+      const room = Math.floor(window.innerHeight - rect.bottom - 14);
+      list.style.maxHeight = Math.max(96, Math.min(236, room)) + 'px';
+      markActive();
+    }
+
+    function select(value) {
+      if (!value) return;
+      input.value = value;
+      close();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      try { input.setSelectionRange(value.length, value.length); } catch { /* noop */ }
+    }
+
+    input.addEventListener('input', () => { active = -1; paint(); });
+    input.addEventListener('focus', () => { if (emailSuggestions(input.value).length) paint(); });
+    input.addEventListener('blur', () => close());
+    input.addEventListener('keydown', (e) => {
+      const open = !list.hidden && items.length > 0;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (!open) {
+          if (!emailSuggestions(input.value).length) return;
+          e.preventDefault();
+          paint();
+          active = e.key === 'ArrowDown' ? 0 : items.length - 1;
+          markActive();
+          return;
+        }
+        e.preventDefault();
+        if (e.key === 'ArrowDown') active = active < 0 ? 0 : (active + 1) % items.length;
+        else active = active <= 0 ? items.length - 1 : active - 1;
+        markActive();
+      } else if (e.key === 'Enter' || e.key === 'Tab') {
+        if (!open) return;
+        e.preventDefault();
+        if (e.key === 'Enter') e.stopPropagation();
+        select(items[active >= 0 ? active : 0]);
+      } else if (e.key === 'Escape' && open) {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
+    });
+
+    // Selección por puntero (ratón, táctil o lápiz) en `pointerdown`: así se
+    // completa antes de que el campo pierda el foco y se cierre la lista.
+    const pick = (e) => {
+      const opt = e.target.closest('.email-suggest-item');
+      if (!opt || list.hidden) return;
+      e.preventDefault();
+      select(opt.dataset.value);
+    };
+    list.addEventListener('pointerdown', pick);
+    list.addEventListener('mousedown', pick);
+    // mousemove (no mouseover): si el puntero está quieto al abrirse la lista,
+    // no debe robar la selección que el usuario mueve con el teclado.
+    list.addEventListener('mousemove', (e) => {
+      const opt = e.target.closest('.email-suggest-item');
+      if (!opt) return;
+      const idx = [...list.children].indexOf(opt);
+      if (idx >= 0 && idx !== active) { active = idx; markActive(); }
+    });
+    list.addEventListener('click', pick);
+    return list;
+  }
+
+  const root = typeof window !== 'undefined' ? window : globalThis;
+  root.VP = root.VP || {};
+  Object.assign(root.VP, {
+    sha256Hex, bytesToB64, b64ToBytes, bytesToHex, hexToBytes,
+    timeAgo, fmtDate, fmtDateTime, hostnameOf, hostFromUrl, isValidHttpUrl, normalizeUrl, shortUrl,
+    siteTone, baseName, siteLetter, initialOf, SPECIAL_TONES, fileToDataUrl, debounce, uid,
+    parsePasswordPolicy, generatePasswordFromPolicy,
+    ENTRY_TYPE_INFO, ENTRY_TYPES: ['password', 'passkey', 'note', 'card', 'contact', 'document'],
+    entryTypeInfo, formatBytes, maskCardNumber, maskDocument,
+    EMAIL_DOMAINS, emailSuggestions, attachEmailSuggest,
+  });
+})();
+
+/* ---- lib/crypto.js ---- */
+/* AsyncVault · primitivas criptográficas (WebCrypto, sin dependencias)
+ *
+ * - Contraseña maestra -> clave con PBKDF2-SHA256 (310 000 iteraciones) + sal aleatoria.
+ * - Verificador para comprobar la maestra (y detectar si está configurada) sin revelar la clave.
+ * - Bóveda v4 (y v3 mientras se migra): cada campo se cifra por separado con
+ *   AES-256-GCM, IV aleatorio y AAD que incluye bóveda/sección/id/campo (así
+ *   se actualiza solo un campo de su sección JSONB). También se usa para el
+ *   blob v2 antiguo, la migración v3 y el verificador.
+ */
+(function (root) {
+  'use strict';
+
+  const ITERATIONS = 310000;
+  const HASH = 'SHA-256';
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  function randomBytes(n) {
+    const b = new Uint8Array(n);
+    crypto.getRandomValues(b);
+    return b;
+  }
+
+  function hex(bytes) {
+    return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function fromHex(h) {
+    const out = new Uint8Array(h.length / 2);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  }
+
+  function toB64(bytes) {
+    let s = '';
+    for (const b of bytes) s += String.fromCharCode(b);
+    return btoa(s);
+  }
+
+  function fromB64(b64) {
+    const s = atob(b64);
+    const out = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out;
+  }
+
+  function toB64Url(bytes) {
+    return toB64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function fromB64Url(s) {
+    const pad = s.length % 4 ? '='.repeat(4 - (s.length % 4)) : '';
+    return fromB64(s.replace(/-/g, '+').replace(/_/g, '/') + pad);
+  }
+
+  /** Deriva una clave AES-GCM de 256 bits a partir de la contraseña maestra.
+   *  La clave es "extraíble" solo para poder guardarla en storage.session (memoria
+   *  del navegador, nunca en disco): así el service worker sobrevive a su suspensión. */
+  async function deriveKey(passphrase, saltHexOrBytes, iterations) {
+    const salt = typeof saltHexOrBytes === 'string' ? fromHex(saltHexOrBytes) : saltHexOrBytes;
+    const rounds = Number.isFinite(Number(iterations)) && Number(iterations) > 0 ? Math.round(Number(iterations)) : ITERATIONS;
+    const base = await crypto.subtle.importKey('raw', enc.encode(String(passphrase)), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: rounds, hash: HASH },
+      base,
+      { name: 'AES-GCM', length: 256 },
+      true,
+      ['encrypt', 'decrypt'],
+    );
+  }
+
+  /** Comprobante de la clave derivada: cifra un texto fijo y guarda IV||ciphertext.
+   *  Con la maestra correcta se descifra y coincide; con otra, AES-GCM falla al autenticar. */
+  const VERIFIER_TEXT = 'vaultpass:verifier:v1';
+  async function makeVerifier(key) {
+    const iv = randomBytes(12);
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(VERIFIER_TEXT)));
+    const out = new Uint8Array(iv.length + ct.length);
+    out.set(iv, 0);
+    out.set(ct, iv.length);
+    return toB64Url(out);
+  }
+
+  async function verify(key, verifier) {
+    try {
+      const raw = fromB64Url(verifier);
+      const iv = raw.slice(0, 12);
+      const ct = raw.slice(12);
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+      return dec.decode(plain) === VERIFIER_TEXT;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Cifra un objeto JSON. Devuelve { iv, data } en base64. */
+  async function encrypt(obj, key, aad = 'vaultpass:vault:v1') {
+    const iv = randomBytes(12);
+    const plain = enc.encode(JSON.stringify(obj));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, key, plain);
+    const bytes = new Uint8Array(ct);
+    return { iv: toB64(iv), data: toB64(bytes) };
+  }
+
+  async function decrypt(blob, key, aad = 'vaultpass:vault:v1') {
+    const iv = fromB64(blob.iv);
+    const ct = fromB64(blob.data);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, key, ct);
+    return JSON.parse(dec.decode(plain));
+  }
+
+  root.VPCrypto = { ITERATIONS, HASH, randomBytes, hex, fromHex, toB64, fromB64, deriveKey, makeVerifier, verify, encrypt, decrypt };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+/* ---- lib/vault.js ---- */
+/* AsyncVault · lógica de la bóveda (independiente de Chrome: recibe un "env")
+ *
+ * El service worker la conecta con chrome.storage/alarms; tests/vault.test.mjs
+ * la ejecuta en Node con un entorno falso en memoria.
+ */
+(function (root) {
+  'use strict';
+
+  const ALARM = 'vp-autolock';
+  const AUTOLOCK_MAX_MS = 15 * 60 * 1000;
+  const MAX_FAILS = 5; // fallos seguidos -> pausa
+  const COOLDOWN_MS = 30 * 1000;
+  const VAULT_AAD_PREFIX = 'vaultpass:vault:v1';
+  // Clave en chrome.storage.local para «Mantener sesión» (solo si el usuario lo activa).
+  // Sin la opción, la sesión vive únicamente en chrome.storage.session (memoria).
+  const KEEP_SESSION_KEY = 'vpKeepSession';
+  // Tipos de elemento admitidos. Las bóvedas antiguas (sin `type`) son contraseñas.
+  const ENTRY_TYPES = ['password', 'passkey', 'note', 'card', 'contact', 'document'];
+  // Papelera: los elementos eliminados se conservan 30 días y luego se purgan solos.
+  const TRASH_RETENTION_DAYS = 30;
+  const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  // Tamaño máximo de un documento adjunto (se guarda cifrado dentro de la bóveda).
+  const DOC_MAX_BYTES = 1024 * 1024;
+  const DOC_MAX_DATA_URL = 1_500_000;
+
+  // Frases comunes: si la contraseña aparece aquí, siempre cuenta como débil.
+  const COMMON = new Set([
+    'password', 'password1', 'password123', 'contraseña', 'contrasena', '123456', '12345678', '123456789',
+    '1234567890', 'qwerty', 'qwertyuiop', 'qwerty123', 'abc123', 'iloveyou', 'admin', 'admin123', 'welcome',
+    'bienvenido', 'letmein', 'monkey', 'dragon', 'football', 'futbol', 'campeon', '111111', '000000', '123123',
+    'asdfgh', 'zxcvbn', 'hola123', 'secreto', 'miclave', 'clave123', 'españa', 'madrid', 'barcelona', 'google',
+    'facebook', 'instagram', 'princesa', 'corazon', 'amor123', 'usuario', 'usuario123', 'cambiaesto', 'cambiame',
+  ]);
+
+  /** 0 sin contraseña · 1 débil · 2 aceptable · 3 buena · 4 fuerte */
+  function scorePassword(pw) {
+    const s = String(pw || '');
+    if (!s) return 0;
+    const lower = s.toLowerCase();
+    if (COMMON.has(lower)) return 1;
+    const hasLower = /[a-záéíóúüñ]/.test(s);
+    const hasUpper = /[A-ZÁÉÍÓÚÜÑ]/.test(s);
+    const hasDigit = /[0-9]/.test(s);
+    const hasSymbol = /[^A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ]/.test(s);
+    const classes = [hasLower, hasUpper, hasDigit, hasSymbol].filter(Boolean).length;
+    if (s.length < 6) return 1;
+    if (s.length < 8) return 2;
+    if (/^(.)\1+$/.test(s)) return 1; // "aaaaaaaa"
+    if (/(0123|1234|abcd|qwer|asdf|zxcv)/i.test(lower) && s.length <= 9) return 2; // teclado / secuencia + corta
+    if (classes === 1) return s.length >= 16 ? 2 : 1; // solo un tipo de carácter
+    let score = 2;
+    if (s.length >= 10 && classes >= 3) score = 3;
+    if (s.length >= 16 && classes === 2) score = 3;
+    if (s.length >= 14 && classes >= 3 && entropyBits(s) >= 70) score = 4;
+    return score;
+  }
+
+  /** Estimación aproximada de entropía (bits) para puntuar con más criterio. */
+  function entropyBits(s) {
+    let pool = 0;
+    if (/[a-z]/.test(s)) pool += 26;
+    if (/[A-Z]/.test(s)) pool += 26;
+    if (/[0-9]/.test(s)) pool += 10;
+    if (/[^a-zA-Z0-9]/.test(s)) pool += 33;
+    return s.length * Math.log2(Math.max(pool, 2));
+  }
+
+  function createVaultActions(env) {
+    const { storage, setAlarm, clearAlarm, randomId } = env;
+    const cloud = env.cloud || null; // opcional: sincroniza con AsyncVault (lib/cloud.js)
+    const now = () => (env.now ? env.now() : Date.now());
+    // Estado de la sincronización con la nube (no se persiste).
+    const sync = { remoteUpdatedAt: null, baseUpdatedAt: null, dirty: false, lastSync: 0, error: '' };
+    let pushChain = Promise.resolve();
+
+    // Estado en memoria del service worker.
+    const mem = {
+      key: null, // CryptoKey en memoria (rápida, no persistente)
+      meta: null,
+      lastActivity: 0,
+      failCount: 0,
+      cooldownUntil: 0,
+      // Caché de la bóveda descifrada y del JSONB cifrado local. Permite que
+      // listar/guardar no vuelva a descifrar toda la bóveda en cada acción.
+      cache: null,
+    };
+
+    async function autoLockMs() {
+      const st = await getSettings();
+      const min = Number(st.autoLockMin) || 15;
+      return Math.min(AUTOLOCK_MAX_MS, Math.max(1, min) * 60 * 1000);
+    }
+
+    async function getSettings() {
+      const { settings } = await storage.getLocal('settings');
+      const next = Object.assign({ autoLockMin: 15, deleteAfterCopySec: 0, keepSignedIn: false }, settings || {});
+      // Campos retirados que pudieran quedar en instalaciones antiguas.
+      delete next.locale;
+      delete next.hidePasswords;
+      return next;
+    }
+
+    async function isKeepSignedIn() {
+      return !!(await getSettings()).keepSignedIn;
+    }
+
+    async function saveSettings(patch) {
+      const cur = await getSettings();
+      const next = Object.assign({}, cur, patch || {});
+      next.autoLockMin = Math.min(15, Math.max(1, Math.round(Number(next.autoLockMin) || 15)));
+      next.deleteAfterCopySec = Math.max(0, Math.min(120, Math.round(Number(next.deleteAfterCopySec) || 0)));
+      next.keepSignedIn = !!next.keepSignedIn;
+      delete next.locale;
+      delete next.hidePasswords;
+      const keepChanged = !!cur.keepSignedIn !== next.keepSignedIn;
+      await storage.setLocal({ settings: next });
+      if (keepChanged) {
+        if (next.keepSignedIn) {
+          const key = mem.key || await ensureKey();
+          if (key) {
+            mem.lastActivity = now();
+            await persistSession(key);
+          }
+        } else {
+          await storage.removeLocal(KEEP_SESSION_KEY);
+          const key = mem.key || await ensureKey();
+          if (key) {
+            mem.lastActivity = now();
+            await persistSession(key);
+          }
+        }
+      }
+      if (cloud && cloud.putSettings) {
+        // Las preferencias no sensibles (auto-bloqueo, portapapeles, URL, mantener sesión) se replican si hay sesión.
+        cloud.account().then(async (acc) => { if (acc && acc.signedIn && await cloud.isConfigured()) cloud.putSettings(next); }).catch(() => {});
+      }
+      await touchActivity();
+      return { ok: true, settings: next };
+    }
+
+    async function getMeta() {
+      if (mem.meta) return mem.meta;
+      const { meta } = await storage.getLocal('meta');
+      mem.meta = meta || null;
+      return mem.meta;
+    }
+
+    async function getVaultRaw() {
+      const { vault } = await storage.getLocal('vault');
+      return vault || null;
+    }
+
+    /* ---------- formato v4: una sección JSONB por tipo, campo a campo ----------
+     * data = {
+     *   version: 4,
+     *   passwords|passkeys|notes|cards|contacts|documents: { "<id>": { f: { "<campo>": {iv,data} } } },
+     *   folders: {iv,data} | null
+     * }
+     * - La sección determina el tipo: `type` no se guarda dentro de los campos.
+     * - La papelera ya no es una colección aparte: `deletedAt` es un campo
+     *   cifrado más dentro de la sección del elemento.
+     * - `cardBrand`, `mimeType` y `fileSize` son derivados (se recalculan al
+     *   descifrar) y tampoco se persisten.
+     * - AAD: vaultpass:vault:v1:v4:<vaultId>:<seccion>:<id>:<campo>
+     *   y vaultpass:vault:v1:v4:<vaultId>:folders.
+     */
+    const VAULT_V4_PREFIX = VAULT_AAD_PREFIX + ':v4';
+    const TYPE_SECTIONS = {
+      password: 'passwords',
+      passkey: 'passkeys',
+      note: 'notes',
+      card: 'cards',
+      contact: 'contacts',
+      document: 'documents',
+    };
+    const SECTION_LIST = ['passwords', 'passkeys', 'notes', 'cards', 'contacts', 'documents'];
+    const SECTION_TYPES = {};
+    for (const [type, section] of Object.entries(TYPE_SECTIONS)) SECTION_TYPES[section] = type;
+    const DERIVED_FIELDS = new Set(['id', 'type', 'cardBrand', 'mimeType', 'fileSize']);
+    const PENDING_MAX_OPS = 80;
+
+    function isV4Data(data) {
+      return !!(data && typeof data === 'object' && !Array.isArray(data) && data.version === 4);
+    }
+
+    // Compatibilidad con el JSONB v3 anterior (se migra al leerlo).
+    const VAULT_V3_PREFIX = VAULT_AAD_PREFIX + ':v3';
+
+    function isV3Data(data) {
+      return !!(data && typeof data === 'object' && !Array.isArray(data)
+        && (data.version === 3 || (data.version === undefined && data.items && typeof data.items === 'object' && data.trash && typeof data.trash === 'object')));
+    }
+
+    function v3FieldAad(vaultId, collection, id, field) {
+      return `${VAULT_V3_PREFIX}:${vaultId}:${collection}:${id}:${field}`;
+    }
+
+    function v3FoldersAad(vaultId) {
+      return `${VAULT_V3_PREFIX}:${vaultId}:folders`;
+    }
+
+    function fieldAad(vaultId, section, id, field) {
+      return `${VAULT_V4_PREFIX}:${vaultId}:${section}:${id}:${field}`;
+    }
+
+    function foldersAad(vaultId) {
+      return `${VAULT_V4_PREFIX}:${vaultId}:folders`;
+    }
+
+    /** Campos con valor propio (los valores por defecto y derivados se omiten). */
+    function serializableEntryFields(entry) {
+      const out = {};
+      for (const [key, value] of Object.entries(entry)) {
+        if (DERIVED_FIELDS.has(key) || value === undefined || value === null) continue;
+        if (typeof value === 'string') { if (value !== '') out[key] = value; }
+        else if (typeof value === 'number') { if (value !== 0) out[key] = value; }
+        else if (typeof value === 'boolean') { if (value) out[key] = value; }
+      }
+      return out;
+    }
+
+    function sameFolderList(a, b) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+      return true;
+    }
+
+    function shadowOfContainer(container) {
+      const items = {}, trash = {};
+      for (const entry of container.items) items[entry.id] = Object.assign({}, entry);
+      for (const entry of container.trash) trash[entry.id] = Object.assign({}, entry);
+      return { items, trash, folders: (container.folders || []).slice() };
+    }
+
+    function setCache(raw, container) {
+      mem.cache = {
+        id: raw.id,
+        rev: raw.rev || 0,
+        data: raw.data || null,
+        container,
+        shadow: shadowOfContainer(container),
+      };
+    }
+
+    function emptyV4Data() {
+      const out = { version: 4 };
+      for (const section of SECTION_LIST) out[section] = {};
+      out.folders = null;
+      return out;
+    }
+
+    /**
+     * Construye el JSONB v4 a partir de la bóveda descifrada reutilizando los
+     * cifrados de los campos que no cambiaron. Devuelve también las rutas
+     * (`patches`/`removes`) que el servidor debe aplicar con `jsonb_set`/#-.
+     */
+    async function buildV4Data(container, prevData, prevPlain, key, vaultId) {
+      const prevV4 = isV4Data(prevData) ? prevData : null;
+      const data = emptyV4Data();
+      const patches = [];
+      const removes = [];
+      const prevPlainEntries = {};
+      if (prevV4 && prevPlain) {
+        for (const e of Object.values(prevPlain.items || {})) prevPlainEntries[e.id] = e;
+        for (const e of Object.values(prevPlain.trash || {})) prevPlainEntries[e.id] = e;
+      }
+      const entries = [].concat(
+        Array.isArray(container.items) ? container.items : [],
+        Array.isArray(container.trash) ? container.trash : [],
+      );
+      for (const entry of entries) {
+        const id = entry.id;
+        if (!id) continue;
+        const section = TYPE_SECTIONS[normalizeType(entry.type)];
+        const prevMap = prevV4 && prevV4[section] && typeof prevV4[section] === 'object' ? prevV4[section] : {};
+        const prevRec = prevV4 ? prevMap[id] : null;
+        const prevFields = prevRec && prevRec.f && typeof prevRec.f === 'object' ? prevRec.f : {};
+        const prevEntry = prevV4 ? (prevPlainEntries[id] || null) : null;
+        const curFields = serializableEntryFields(entry);
+        const nextFields = {};
+        const changed = [];
+        for (const [field, value] of Object.entries(curFields)) {
+          if (prevFields[field] && prevEntry && Object.prototype.hasOwnProperty.call(prevEntry, field) && prevEntry[field] === value) {
+            nextFields[field] = prevFields[field];
+          } else {
+            changed.push([field, value]);
+          }
+        }
+        let encrypted = [];
+        if (changed.length) {
+          encrypted = await Promise.all(changed.map(async ([field, value]) => (
+            [field, await VPCrypto.encrypt(value, key, fieldAad(vaultId, section, id, field))]
+          )));
+          for (const [field, cipher] of encrypted) nextFields[field] = cipher;
+        }
+        const removedFields = Object.keys(prevFields).filter((field) => !(field in nextFields));
+        if (!prevRec || !prevEntry) {
+          patches.push({ path: [section, id], value: { f: nextFields } });
+        } else {
+          for (const [field, cipher] of encrypted) {
+            patches.push({ path: [section, id, 'f', field], value: cipher });
+          }
+          for (const field of removedFields) {
+            removes.push([section, id, 'f', field]);
+          }
+        }
+        data[section][id] = { f: nextFields };
+      }
+      for (const section of SECTION_LIST) {
+        const prevMap = prevV4 && prevV4[section] && typeof prevV4[section] === 'object' ? prevV4[section] : {};
+        for (const id of Object.keys(prevMap)) {
+          if (!data[section][id]) removes.push([section, id]);
+        }
+      }
+      const curFolders = Array.isArray(container.folders) ? container.folders.slice() : [];
+      const prevFoldersCipher = prevV4 ? (prevV4.folders || null) : null;
+      const prevFoldersPlain = prevV4 && prevPlain ? prevPlain.folders : null;
+      if (prevFoldersCipher && sameFolderList(prevFoldersPlain, curFolders)) {
+        data.folders = prevFoldersCipher;
+      } else {
+        data.folders = await VPCrypto.encrypt(curFolders, key, foldersAad(vaultId));
+        patches.push({ path: ['folders'], value: data.folders });
+      }
+      return { data, patches, removes };
+    }
+
+    /** Descifra el JSONB v4. La sección de cada registro define su tipo. */
+    async function decryptV4Data(data, key, vaultId) {
+      const items = [];
+      const trash = [];
+      const jobs = [];
+      for (const section of SECTION_LIST) {
+        const map = data && data[section] && typeof data[section] === 'object' ? data[section] : {};
+        for (const [id, rec] of Object.entries(map)) {
+          const fields = rec && rec.f && typeof rec.f === 'object' ? rec.f : {};
+          jobs.push((async () => {
+            const raw = { id, type: SECTION_TYPES[section] };
+            for (const [field, cipher] of Object.entries(fields)) {
+              raw[field] = await VPCrypto.decrypt(cipher, key, fieldAad(vaultId, section, id, field));
+            }
+            const entry = cleanEntry(raw);
+            if ((Number(entry.deletedAt) || 0) > 0) trash.push(entry);
+            else items.push(entry);
+          })());
+        }
+      }
+      let folders = [];
+      if (data && data.folders) {
+        folders = await VPCrypto.decrypt(data.folders, key, foldersAad(vaultId));
+        if (!Array.isArray(folders)) folders = [];
+      }
+      await Promise.all(jobs);
+      return normalizeContainer({ items, trash, folders });
+    }
+
+    /** Descifra el JSONB v3 (solo para migrar bóvedas de dispositivos antiguos). */
+    async function decryptV3Data(data, key, vaultId) {
+      const decoded = { items: [], trash: [] };
+      const jobs = [];
+      for (const collection of ['items', 'trash']) {
+        const map = data && data[collection] && typeof data[collection] === 'object' ? data[collection] : {};
+        for (const [id, rec] of Object.entries(map)) {
+          const fields = rec && rec.f && typeof rec.f === 'object' ? rec.f : {};
+          const entry = { id };
+          jobs.push((async () => {
+            for (const [field, cipher] of Object.entries(fields)) {
+              entry[field] = await VPCrypto.decrypt(cipher, key, v3FieldAad(vaultId, collection, id, field));
+            }
+          })());
+          decoded[collection].push(entry);
+        }
+      }
+      let folders = [];
+      if (data && data.folders) {
+        folders = await VPCrypto.decrypt(data.folders, key, v3FoldersAad(vaultId));
+        if (!Array.isArray(folders)) folders = [];
+      }
+      await Promise.all(jobs);
+      return normalizeContainer({ items: decoded.items, trash: decoded.trash, folders });
+    }
+
+    function cloneJson(value) {
+      return JSON.parse(JSON.stringify(value));
+    }
+
+    function ensureSectionsV4(out) {
+      out.version = 4;
+      for (const section of SECTION_LIST) {
+        if (!out[section] || typeof out[section] !== 'object' || Array.isArray(out[section])) out[section] = {};
+      }
+      if (!('folders' in out)) out.folders = null;
+      delete out.items;
+      delete out.trash;
+    }
+
+    /**
+     * Aplica localmente los mismos `patches`/`removes` que recibe el servidor
+     * (jsonb_set/#-) sobre un JSONB v4 (o v3 durante la compatibilidad). Sirve
+     * para fusionar los campos que cambió otro dispositivo tras un 409.
+     */
+    function applyPatchToData(data, patches, removes) {
+      const out = cloneJson(data && typeof data === 'object' && !Array.isArray(data) ? data : {});
+      if (isV4Data(out)) {
+        ensureSectionsV4(out);
+      } else if (isV3Data(out)) {
+        out.version = 3;
+        out.items = out.items && typeof out.items === 'object' ? out.items : {};
+        out.trash = out.trash && typeof out.trash === 'object' ? out.trash : {};
+        if (!('folders' in out)) out.folders = null;
+      } else {
+        ensureSectionsV4(out);
+      }
+      for (const patch of patches || []) {
+        const path = patch && Array.isArray(patch.path) ? patch.path : null;
+        if (!path || !path.length) continue;
+        let cur = out;
+        for (let i = 0; i < path.length - 1; i++) {
+          const key = String(path[i]);
+          if (!cur[key] || typeof cur[key] !== 'object' || Array.isArray(cur[key])) cur[key] = {};
+          cur = cur[key];
+        }
+        cur[String(path[path.length - 1])] = cloneJson(patch.value);
+      }
+      for (const path of removes || []) {
+        if (!Array.isArray(path) || !path.length) continue;
+        let cur = out;
+        let ok = true;
+        for (let i = 0; i < path.length - 1; i++) {
+          const key = String(path[i]);
+          if (!cur[key] || typeof cur[key] !== 'object' || Array.isArray(cur[key])) { ok = false; break; }
+          cur = cur[key];
+        }
+        if (ok && cur && typeof cur === 'object') delete cur[String(path[path.length - 1])];
+      }
+      return out;
+    }
+
+    async function initialV4Data(key, vaultId) {
+      const empty = normalizeContainer({ items: [], trash: [], folders: [] });
+      const built = await buildV4Data(empty, null, null, key, vaultId);
+      return built.data;
+    }
+
+    function b64TimestampMs(value) {
+      if (!value) return 0;
+      const parsed = Date.parse(value);
+      if (Number.isFinite(parsed)) return parsed;
+      const numeric = Number(value);
+      return Number.isFinite(numeric) ? numeric : 0;
+    }
+
+    /** Convierte milisegundos al formato de `updated_at` del servidor (sin fracciones). */
+    function isoFromMs(ms) {
+      if (!ms) return null;
+      const date = new Date(Number(ms));
+      return Number.isFinite(date.getTime()) ? date.toISOString().replace(/\.\d{3}Z$/, 'Z') : null;
+    }
+
+    /**
+     * Guarda la bóveda local. Solo cifra los campos que cambiaron respecto a
+     * la caché anterior y anota esas rutas en `raw.pending` para que el PATCH
+     * a la nube envíe únicamente el campo modificado.
+     */
+    async function saveVault(input) {
+      const raw = await getVaultRaw();
+      if (!raw) return null;
+      // Formato v2: { version, items, trash, folders }. Se acepta también un
+      // array (formato antiguo) para no romper llamadas ni bóvedas existentes.
+      const data = normalizeContainer(input);
+      const key = mem.key;
+      if (!key) return raw;
+      const prevData = isV4Data(raw.data) ? raw.data : null;
+      const cacheUsable = !!(prevData && mem.cache && mem.cache.id === raw.id && (mem.cache.rev || 0) === (raw.rev || 0));
+      const built = await buildV4Data(
+        data,
+        prevData || emptyV4Data(),
+        cacheUsable ? mem.cache.shadow : null,
+        key,
+        raw.id,
+      );
+      const changed = built.patches.length > 0 || built.removes.length > 0;
+      raw.data = built.data;
+      delete raw.blob;
+      raw.rev = (raw.rev || 0) + 1;
+      raw.updatedAt = now();
+      raw.count = data.items.length;
+      if (changed) {
+        raw.dirty = true;
+        if (cacheUsable && !raw.pendingFull) {
+          if (!raw.pending) raw.pending = { patches: [], removes: [] };
+          raw.pending.patches.push(...built.patches);
+          raw.pending.removes.push(...built.removes);
+          if (raw.pending.patches.length + raw.pending.removes.length > PENDING_MAX_OPS) {
+            raw.pending = null;
+            raw.pendingFull = true;
+          }
+        } else {
+          raw.pending = null;
+          raw.pendingFull = true;
+        }
+      }
+      await storage.setLocal({ vault: raw });
+      setCache(raw, data);
+      // Auto-guardado diferido en la nube (agrupa varios cambios seguidos).
+      if (cloud && (changed || raw.dirty)) { sync.dirty = true; schedulePush(); }
+      return raw;
+    }
+
+    /* ---------- sincronización con AsyncVault (la API solo ve texto cifrado) ---------- */
+    function schedulePush() {
+      if (!cloud || !mem.key) return;
+      if (mem.pushTimer) clearTimeout(mem.pushTimer);
+      // El temporizador se "desreferencia" para que los tests en Node no esperen por él.
+      mem.pushTimer = setTimeout(() => { mem.pushTimer = null; pushNow(); }, 700);
+      if (mem.pushTimer && typeof mem.pushTimer.unref === 'function') mem.pushTimer.unref();
+    }
+
+    /** Sube la bóveda cifrada al servidor si hay sesión de cuenta (serializado). */
+    function pushNow({ force = false } = {}) {
+      pushChain = pushChain.then(() => doPush({ force })).catch(() => ({ ok: false, error: 'No se pudo sincronizar.' }));
+      return pushChain;
+    }
+
+    async function fetchRemoteState() {
+      if (!cloud || !(await cloud.isConfigured())) return { ok: false, configured: false };
+      const acc = await cloud.account();
+      if (!acc.signedIn) return { ok: false, noAuth: true };
+      const r = await cloud.getVault();
+      if (!r.ok) return { ok: false, offline: !!r.offline, error: r.error, status: r.status };
+      return { ok: true, exists: !!r.vault, updatedAt: r.vault ? r.vault.updated_at || null : null, vault: r.vault || null };
+    }
+
+    function mergePendingPatch(raw, built) {
+      if (!raw.pending) raw.pending = { patches: [], removes: [] };
+      raw.pending.patches.push(...built.patches);
+      raw.pending.removes.push(...built.removes);
+      if (raw.pending.patches.length + raw.pending.removes.length > PENDING_MAX_OPS) {
+        raw.pending = null;
+        raw.pendingFull = true;
+      }
+    }
+
+    /**
+     * Sube la bóveda local si hay sesión de cuenta. Antes consulta la versión
+     * remota: si cambió en otro dispositivo desde la última sincronización y
+     * no hay cambios locales, se trae primero. Si hay cambios locales y la
+     * remota no cambió, se aplica un PATCH con solo los campos modificados.
+     */
+    async function doPush({ force = false } = {}) {
+      if (!cloud) return { ok: false, error: 'La nube no está disponible.' };
+      const acc = await cloud.account();
+      if (!acc.signedIn) return { ok: false, error: 'Inicia sesión en AsyncVault para sincronizar.' };
+      if (!(await cloud.isConfigured())) return { ok: false, error: 'Configura la URL del servidor de AsyncVault.' };
+      const raw = await getVaultRaw();
+      const meta = await getMeta();
+      if (!raw || !meta) return { ok: false, error: 'No hay bóveda que sincronizar.' };
+
+      const hasPending = !!(raw.pending && (raw.pending.patches.length || raw.pending.removes.length));
+      const knownBase = sync.baseUpdatedAt || raw.remoteUpdatedAtIso || isoFromMs(raw.remoteUpdatedAt);
+      // Si ya hay una base conocida y solo hay parches de campos, se envía el
+      // PATCH directamente sin descargar toda la bóveda antes.
+      const canPatchDirect = !force && !raw.pendingFull && hasPending && isV4Data(raw.data) && !!knownBase;
+      let remote = null;
+
+      if (!force && !canPatchDirect) {
+        const state = await fetchRemoteState();
+        if (state.ok) {
+          remote = state;
+          if (remote.exists) {
+            const remoteMs = b64TimestampMs(remote.updatedAt);
+            const localBase = Number(raw.remoteUpdatedAt) || 0;
+            const remoteChanged = localBase ? remoteMs > localBase : true;
+            if (!raw.dirty) {
+              if (remoteChanged) {
+                const pulled = await pullFromCloud();
+                if (pulled.ok && pulled.changed) return { ok: true, pulled: true, locked: !!pulled.locked, updatedAt: sync.remoteUpdatedAt };
+                if (!pulled.ok) return { ok: false, error: pulled.error, offline: pulled.offline };
+                if (pulled.pushPending) sync.baseUpdatedAt = remote.updatedAt || null;
+              }
+            } else if (remoteChanged) {
+              // Hay cambios locales y la remota cambió: gana la copia local
+              // (last-write-wins) y se sube completa, como antes.
+              raw.pendingFull = true;
+              sync.baseUpdatedAt = remote.updatedAt || null;
+              raw.remoteUpdatedAtIso = remote.updatedAt || null;
+            }
+          }
+        } else if (state.noAuth) {
+          return { ok: false, error: 'Inicia sesión en AsyncVault para sincronizar.' };
+        }
+      }
+
+      const basePayload = {
+        id: raw.id, kdf: raw.kdf || 'PBKDF2-SHA256', iterations: raw.iterations || VPCrypto.ITERATIONS,
+        salt: raw.salt || meta.salt, verifier: meta.verifier, hint: meta.hint || '', name: meta.name || '',
+        count: raw.count || 0,
+      };
+      const sentRev = raw.rev || 0;
+      const currentHasPending = !!(raw.pending && (raw.pending.patches.length || raw.pending.removes.length));
+      const usePatch = !force && !raw.pendingFull && currentHasPending && isV4Data(raw.data)
+        && (canPatchDirect || !!(remote && remote.exists));
+
+      if (usePatch) {
+        const sentPatches = raw.pending.patches.slice();
+        const sentRemoves = raw.pending.removes.slice();
+        const patchPayload = Object.assign({}, basePayload, { patches: sentPatches, removes: sentRemoves });
+        const base = sync.baseUpdatedAt || (remote && remote.updatedAt) || knownBase;
+        if (base) patchPayload.base_updated_at = base;
+        let r = null;
+        let conflictData = null;
+        let pulledOnConflict = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          r = await cloud.patchVault(patchPayload);
+          if (r.ok || r.status !== 409 || !r.body || !r.body.vault) break;
+          const conflict = r.body.vault;
+          sync.baseUpdatedAt = conflict.updated_at || null;
+          if (conflict.updated_at) {
+            raw.remoteUpdatedAt = b64TimestampMs(conflict.updated_at);
+            raw.remoteUpdatedAtIso = conflict.updated_at;
+          }
+          if (conflict.id === raw.id && isV4Data(conflict.data)) {
+            // Otro dispositivo cambió otros campos: nos quedamos con su JSONB y
+            // reaplicamos solo nuestros parches sobre él (`jsonb_set` no toca el
+            // resto). Así ambos cambios sobreviven y el estado local queda igual
+            // al del servidor.
+            conflictData = conflict.data;
+            raw.data = applyPatchToData(conflictData, sentPatches, sentRemoves);
+            patchPayload.base_updated_at = conflict.updated_at || base;
+            continue;
+          }
+          // La bóveda remota es de otro formato/id: bajar para no pisarla.
+          pulledOnConflict = await pullFromCloud();
+          if (pulledOnConflict.ok && pulledOnConflict.changed) return { ok: true, pulled: true, locked: !!pulledOnConflict.locked, updatedAt: sync.remoteUpdatedAt };
+          if (pulledOnConflict.ok && pulledOnConflict.pushPending) raw.pendingFull = true;
+          else if (!pulledOnConflict.ok) return { ok: false, error: pulledOnConflict.error, offline: pulledOnConflict.offline };
+          else return { ok: true, synced: true, updatedAt: sync.remoteUpdatedAt };
+          break;
+        }
+        if (!r.ok && r.status === 409 && r.body && r.body.vault) {
+          // Conflictos repetidos: se sube la copia local (ya fusionada) completa.
+          raw.pendingFull = true;
+        } else if (!r.ok && r.status === 404) {
+          // El servidor no tiene bóveda JSONB todavía: subir completa.
+          raw.pendingFull = true;
+        } else if (r.ok) {
+          const updatedAt = (r.data && r.data.updated_at) || sync.remoteUpdatedAt;
+          sync.remoteUpdatedAt = updatedAt;
+          sync.baseUpdatedAt = updatedAt;
+          sync.error = '';
+          sync.lastSync = now();
+          const remoteMs = b64TimestampMs(updatedAt);
+          const cur = await getVaultRaw();
+          if (cur) {
+            cur.remoteUpdatedAt = remoteMs;
+            cur.remoteUpdatedAtIso = updatedAt || null;
+            const sameRev = (cur.rev || 0) === sentRev;
+            if (sameRev) {
+              cur.dirty = false;
+              cur.pending = null;
+              cur.pendingFull = false;
+              sync.dirty = false;
+            } else {
+              // Se guardó algo más mientras el PATCH estaba en vuelo: quitar
+              // las operaciones ya enviadas y dejar las nuevas pendientes.
+              if (cur.pending) {
+                cur.pending.patches = cur.pending.patches.slice(sentPatches.length);
+                cur.pending.removes = cur.pending.removes.slice(sentRemoves.length);
+                if (!cur.pending.patches.length && !cur.pending.removes.length) cur.pending = null;
+              }
+              const stillDirty = !!cur.pending || !!cur.pendingFull;
+              cur.dirty = stillDirty;
+              sync.dirty = stillDirty;
+            }
+            if (conflictData && !cur.pendingFull) {
+              // Fusionar la versión remota con TODOS los parches locales
+              // (enviados y, si hubo guardados durante el vuelo, los nuevos).
+              const allPatches = cur.pending ? sentPatches.concat(cur.pending.patches) : sentPatches;
+              const allRemoves = cur.pending ? sentRemoves.concat(cur.pending.removes) : sentRemoves;
+              cur.data = applyPatchToData(conflictData, allPatches, allRemoves);
+              mem.cache = null;
+            }
+            await storage.setLocal({ vault: cur });
+            if (cur.dirty) schedulePush();
+          } else {
+            sync.dirty = false;
+          }
+          return { ok: true, updatedAt: sync.remoteUpdatedAt, patched: true };
+        } else if (!raw.pendingFull) {
+          sync.error = r.error || 'No se pudo sincronizar.';
+          return { ok: false, error: sync.error, offline: !!r.offline };
+        }
+      }
+
+      // Subida completa (primera vez, migración de formato o cambios masivos).
+      const payload = Object.assign({}, basePayload, { force: true });
+      if (isV4Data(raw.data)) payload.data = raw.data;
+      else if (isV3Data(raw.data)) payload.data = raw.data;
+      else if (raw.blob) payload.blob = raw.blob;
+      else payload.data = raw.data || emptyV4Data();
+      // Control optimista estricto: si conocemos la versión remota, el servidor
+      // rechaza con 409 si otro dispositivo guardó mientras tanto.
+      if (sync.baseUpdatedAt && !force) payload.base_updated_at = sync.baseUpdatedAt;
+      let r = await cloud.putVault(payload);
+      if (!r.ok && r.status === 409 && r.body && r.body.vault) {
+        if (force) {
+          delete payload.base_updated_at;
+          r = await cloud.putVault(payload);
+        } else {
+          // Otro dispositivo guardó entre el GET y el PUT: gana el más nuevo.
+          sync.baseUpdatedAt = r.body.vault.updated_at || null;
+          const pulled = await pullFromCloud();
+          if (pulled.ok && pulled.changed) return { ok: true, pulled: true, locked: !!pulled.locked, updatedAt: sync.remoteUpdatedAt };
+          if (pulled.ok && pulled.pushPending) {
+            // La base ya es la remota actual: reintentar la subida local una vez.
+            const retryPayload = Object.assign({}, payload);
+            if (sync.baseUpdatedAt) retryPayload.base_updated_at = sync.baseUpdatedAt;
+            else delete retryPayload.base_updated_at;
+            r = await cloud.putVault(retryPayload);
+          } else {
+            return pulled.ok ? { ok: true, synced: true, updatedAt: sync.remoteUpdatedAt } : { ok: false, error: pulled.error, offline: pulled.offline };
+          }
+        }
+      }
+      if (!r.ok) { sync.error = r.error || 'No se pudo sincronizar.'; return { ok: false, error: sync.error, offline: !!r.offline }; }
+      sync.remoteUpdatedAt = r.data.updated_at || sync.remoteUpdatedAt;
+      sync.baseUpdatedAt = sync.remoteUpdatedAt;
+      sync.error = '';
+      sync.lastSync = now();
+      // Persistimos la versión del servidor y si quedó algún cambio local más
+      // nuevo que el enviado (se guardó mientras el PUT estaba en vuelo).
+      const remoteMs = b64TimestampMs(sync.remoteUpdatedAt);
+      const cur = await getVaultRaw();
+      if (cur) {
+        const stillDirty = (cur.rev || 0) !== sentRev;
+        cur.remoteUpdatedAt = remoteMs;
+        cur.remoteUpdatedAtIso = sync.remoteUpdatedAt || null;
+        cur.dirty = stillDirty;
+        if (!stillDirty) { cur.pending = null; cur.pendingFull = false; }
+        await storage.setLocal({ vault: cur });
+        sync.dirty = stillDirty;
+        if (stillDirty) schedulePush();
+      } else {
+        sync.dirty = false;
+      }
+      return { ok: true, updatedAt: sync.remoteUpdatedAt };
+    }
+
+    /** Descarga la bóveda del servidor si es más nueva (o si no hay local). Devuelve si cambió. */
+    async function pullFromCloud() {
+      if (!cloud) return { ok: false, changed: false };
+      const acc = await cloud.account();
+      if (!acc.signedIn || !(await cloud.isConfigured())) return { ok: false, changed: false };
+      const r = await cloud.getVault();
+      if (!r.ok) { sync.error = r.error || 'No se pudo consultar la nube.'; return { ok: false, changed: false, error: sync.error, offline: !!r.offline, status: r.status }; }
+      sync.error = '';
+      // Preferencias remotas si no hay locales todavía.
+      if (r.settings && Object.keys(r.settings).length) {
+        const { settings } = await storage.getLocal('settings');
+        if (!settings) await storage.setLocal({ settings: Object.assign({ autoLockMin: 15, deleteAfterCopySec: 0, keepSignedIn: false }, r.settings) });
+      }
+      const remote = r.vault;
+      sync.remoteUpdatedAt = remote ? remote.updated_at || null : null;
+      sync.baseUpdatedAt = sync.remoteUpdatedAt;
+      if (!remote) {
+        // El servidor no tiene bóveda: si hay una local (y no se acaba de borrar), hay que subirla.
+        return { ok: true, changed: false, remoteUpdatedAt: null };
+      }
+      const remoteMs = remote.updated_at ? (Date.parse(remote.updated_at) || Number(remote.updated_at) || 0) : (Number(remote.updated_at) || 0);
+      const local = await getVaultRaw();
+      const localMeta = await getMeta();
+      if (local && localMeta && local.id === remote.id) {
+        const localBase = Number(local.remoteUpdatedAt) || 0;
+        // El servidor no tiene nada más nuevo que nuestra última sincronización.
+        if (remoteMs <= localBase) {
+          sync.dirty = !!local.dirty;
+          return { ok: true, changed: false };
+        }
+        // Hay cambios locales pendientes: no los pisamos; `syncNow` los subirá.
+        if (local.dirty) {
+          sync.dirty = true;
+          sync.baseUpdatedAt = remote.updated_at || null;
+          return { ok: true, changed: false, pushPending: true };
+        }
+      }
+      const meta = {
+        id: remote.id, version: remote.version || 1, kdf: remote.kdf || 'PBKDF2-SHA256', iterations: remote.iterations || VPCrypto.ITERATIONS,
+        salt: remote.salt, verifier: remote.verifier, hint: remote.hint || '', name: remote.name || '', email: (acc.user && acc.user.email) || '',
+        createdAt: remote.created_at ? Date.parse(remote.created_at) : now(),
+      };
+      const raw = {
+        id: remote.id, salt: remote.salt, kdf: meta.kdf, iterations: meta.iterations, verifier: remote.verifier,
+        createdAt: meta.createdAt, updatedAt: remoteMs || now(), remoteUpdatedAt: remoteMs,
+        remoteUpdatedAtIso: remote.updated_at || null,
+        count: remote.count || 0, dirty: false, pending: null, pendingFull: false,
+        rev: ((local && local.rev) || 0) + 1,
+      };
+      if (isV4Data(remote.data) || isV3Data(remote.data)) raw.data = remote.data;
+      else raw.blob = remote.blob;
+      await storage.setLocal({ meta, vault: raw });
+      mem.meta = meta;
+      mem.cache = null;
+      sync.dirty = false;
+      sync.lastSync = now();
+      // Si la bóveda cambió debajo de nosotros con la clave en memoria, hay que volver a desbloquear.
+      const locked = !!mem.key;
+      if (mem.key) await hardLock('sincronizacion');
+      return { ok: true, changed: true, locked };
+    }
+
+    async function syncNow() {
+      if (!cloud) return { ok: true, configured: false };
+      const acc = await cloud.account();
+      if (!acc.signedIn) return { ok: false, error: 'Inicia sesión en AsyncVault para sincronizar.', noAuth: true };
+      if (!(await cloud.isConfigured())) return { ok: false, error: 'Configura la URL del servidor de AsyncVault.' };
+      const pulled = await pullFromCloud();
+      if (!pulled.ok) return { ok: false, error: pulled.error, offline: pulled.offline, status: pulled.status };
+      if (pulled.locked) return { ok: true, synced: true, locked: true, message: 'La bóveda se actualizó desde la nube. Vuelve a introducir tu contraseña maestra.' };
+      const localRaw = await getVaultRaw();
+      if (sync.dirty || (localRaw && localRaw.dirty)) {
+        const pushed = await pushNow();
+        if (!pushed.ok) return { ok: false, error: pushed.error, offline: pushed.offline };
+        if (pushed.pulled) {
+          return pushed.locked
+            ? { ok: true, synced: true, locked: true, message: 'La bóveda se actualizó desde la nube. Vuelve a introducir tu contraseña maestra.' }
+            : { ok: true, synced: true, remoteUpdatedAt: sync.remoteUpdatedAt, lastSync: sync.lastSync };
+        }
+      }
+      return { ok: true, synced: true, remoteUpdatedAt: sync.remoteUpdatedAt, lastSync: sync.lastSync };
+    }
+
+    /**
+     * Tras iniciar sesión en una cuenta: si el servidor no tiene bóveda y hay
+     * una local, la sube; si el servidor tiene una, la descarga (y queda
+     * bloqueada a la espera de la contraseña maestra).
+     */
+    async function linkCloud() {
+      if (!cloud) return { ok: false, error: 'La nube no está disponible.' };
+      if (!(await cloud.isConfigured())) return { ok: false, error: 'Configura la URL del servidor de AsyncVault.' };
+      const acc = await cloud.account();
+      if (!acc.signedIn) return { ok: false, error: 'Inicia sesión en AsyncVault para sincronizar.' };
+      const r = await cloud.getVault();
+      if (!r.ok) return { ok: false, error: r.error || 'No se pudo consultar la nube.', offline: !!r.offline };
+      const remote = r.vault;
+      const local = await getVaultRaw();
+      if (remote) {
+        // Si es la misma bóveda y no hay cambios pendientes, no toca nada.
+        const localMeta = await getMeta();
+        if (local && localMeta && local.id === remote.id) {
+          sync.baseUpdatedAt = remote.updated_at || null;
+          if (local.dirty || sync.dirty) {
+            const pushed = await pushNow();
+            return pushed.ok ? Object.assign({ ok: true, pushed: true }, pushed) : pushed;
+          }
+          const pulled = await pullFromCloud();
+          return pulled.ok ? { ok: true, pulled: true, changed: pulled.changed, locked: !!pulled.locked } : pulled;
+        }
+        const pulled = await pullFromCloud();
+        return pulled.ok ? { ok: true, pulled: true, changed: pulled.changed, locked: !!pulled.locked } : pulled;
+      }
+      if (local && (await getMeta())) {
+        sync.dirty = true;
+        sync.baseUpdatedAt = null;
+        const pushed = await pushNow({ force: true });
+        return pushed.ok ? { ok: true, pushed: true, updatedAt: pushed.updatedAt } : pushed;
+      }
+      return { ok: true, empty: true };
+    }
+
+    function syncStatus() {
+      return { remoteUpdatedAt: sync.remoteUpdatedAt, dirty: sync.dirty, lastSync: sync.lastSync, error: sync.error };
+    }
+
+    async function decryptVault() {
+      const key = await ensureKey();
+      if (!key) return { ok: false, locked: true, error: 'La bóveda está bloqueada.' };
+      const raw = await getVaultRaw();
+      if (!raw) return { ok: false, error: 'No hay datos de bóveda.' };
+      if (mem.cache && mem.cache.id === raw.id && (mem.cache.rev || 0) === (raw.rev || 0)) {
+        const container = mem.cache.container;
+        // Purga automática: cualquier elemento con más de 30 días en la papelera
+        // desaparece en cuanto se accede a la bóveda.
+        const purged = purgeExpiredFrom(container, now());
+        if (purged) await saveVault(container);
+        return { ok: true, items: container.items, trash: container.trash, folders: container.folders, purged };
+      }
+      try {
+        let container;
+        if (isV4Data(raw.data)) {
+          container = await decryptV4Data(raw.data, key, raw.id);
+          const purged = purgeExpiredFrom(container, now());
+          // Si se purgó algo, guardar antes de cachear para que se generen los
+          // removes del JSONB remoto; si no, basta con cachear lo descifrado.
+          if (purged) await saveVault(container);
+          else setCache(raw, container);
+          return { ok: true, items: container.items, trash: container.trash, folders: container.folders, purged };
+        }
+        if (isV3Data(raw.data) || raw.blob) {
+          // Bóvedas de versiones anteriores (JSONB v3 o blob v2): se descifran
+          // una vez con su AAD antiguo y se migran al JSONB v4 por secciones,
+          // cifrando todo de nuevo con el AAD v4.
+          if (isV3Data(raw.data)) {
+            container = await decryptV3Data(raw.data, key, raw.id);
+          } else {
+            const decrypted = await VPCrypto.decrypt(raw.blob, key, VAULT_AAD_PREFIX + ':' + raw.id);
+            container = normalizeContainer(decrypted);
+          }
+          const purged = purgeExpiredFrom(container, now());
+          const built = await buildV4Data(container, null, null, key, raw.id);
+          raw.data = built.data;
+          delete raw.blob;
+          raw.rev = (raw.rev || 0) + 1;
+          raw.updatedAt = now();
+          raw.count = container.items.length;
+          raw.dirty = true;
+          raw.pending = null;
+          raw.pendingFull = true; // migración: subir la bóveda v4 completa
+          await storage.setLocal({ vault: raw });
+          setCache(raw, container);
+          if (cloud) { sync.dirty = true; schedulePush(); }
+          return { ok: true, items: container.items, trash: container.trash, folders: container.folders, purged };
+        }
+        return { ok: false, error: 'No hay datos de bóveda.' };
+      } catch {
+        await hardLock();
+        return { ok: false, locked: true, error: 'No se pudo descifrar la bóveda.' };
+      }
+    }
+
+    /* ---------- sesión ---------- */
+    async function ensureKey() {
+      const keep = await isKeepSignedIn();
+      if (mem.key) {
+        if (!keep && now() - mem.lastActivity > (await autoLockMs())) {
+          await hardLock('inactividad');
+          mem.autoLocked = true;
+          return null;
+        }
+        return mem.key;
+      }
+      let sess = await storage.getSession();
+      let fromPersistent = false;
+      if (!sess && keep) {
+        const raw = await storage.getLocal(KEEP_SESSION_KEY);
+        if (raw && raw[KEEP_SESSION_KEY]) { sess = raw[KEEP_SESSION_KEY]; fromPersistent = true; }
+      }
+      const meta = await getMeta();
+      if (!sess || !meta || sess.metaId !== meta.id || !sess.keyJwk) return null;
+      if (!keep && now() - sess.lastActivity > (await autoLockMs())) {
+        await hardLock('inactividad');
+        mem.autoLocked = true;
+        return null;
+      }
+      mem.key = await crypto.subtle.importKey('jwk', sess.keyJwk, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+      mem.lastActivity = keep ? now() : sess.lastActivity;
+      mem.alarmAt = 0;
+      if (keep && !fromPersistent) await persistSession(mem.key);
+      return mem.key;
+    }
+
+    async function persistSession(key) {
+      const jwk = await crypto.subtle.exportKey('jwk', key);
+      const meta = await getMeta();
+      const data = { metaId: meta.id, keyJwk: jwk, lastActivity: mem.lastActivity, createdAt: now() };
+      await storage.setSession(data);
+      if (await isKeepSignedIn()) {
+        // «Mantener sesión»: conserva la clave de sesión en este dispositivo para
+        // no bloquear por inactividad ni al reabrir el navegador. Se borra al
+        // pulsar Bloquear, al desactivar la opción o al borrar la bóveda.
+        await storage.setLocal({ [KEEP_SESSION_KEY]: data });
+        mem.alarmAt = 0;
+        await clearAlarm(ALARM);
+      } else {
+        await storage.removeLocal(KEEP_SESSION_KEY);
+        mem.alarmAt = now() + (await autoLockMs());
+        await setAlarm(ALARM, mem.alarmAt);
+      }
+    }
+
+    async function touchActivity() {
+      if (!mem.key) return;
+      const t = now();
+      if (await isKeepSignedIn()) {
+        mem.lastActivity = t;
+        return;
+      }
+      // Evita escribir en storage.session y recrear la alarma en cada mensaje.
+      if (t - mem.lastActivity < 1000 && mem.alarmAt && mem.alarmAt > t) return;
+      mem.lastActivity = t;
+      const meta = await getMeta();
+      await storage.setSession({ metaId: meta.id, keyJwk: await crypto.subtle.exportKey('jwk', mem.key), lastActivity: mem.lastActivity, createdAt: now() });
+      mem.alarmAt = t + (await autoLockMs());
+      await setAlarm(ALARM, mem.alarmAt);
+    }
+
+    /** Borra la clave de memoria, de sesión y la persistida por «Mantener sesión». */
+    async function hardLock(reason) {
+      mem.key = null;
+      mem.cache = null;
+      mem.lastActivity = 0;
+      mem.alarmAt = 0;
+      await storage.clearSession();
+      await storage.removeLocal([KEEP_SESSION_KEY]);
+      await clearAlarm(ALARM);
+      return { ok: true, locked: true, reason: reason || 'manual' };
+    }
+
+    async function lock(reason) {
+      await hardLock(reason || 'manual');
+      return { ok: true, locked: true };
+    }
+
+    async function status() {
+      const meta = await getMeta();
+      const cooldownUntil = mem.cooldownUntil > now() ? mem.cooldownUntil : 0;
+      if (!meta) return { ok: true, configured: false, unlocked: false, cooldownUntil };
+      const key = await ensureKey();
+      // ensureKey bloquea por inactividad si venció: mem.autoLocked lo refleja una sola vez.
+      const lockedNow = !key && !!mem.autoLocked;
+      mem.autoLocked = false;
+      let cloudInfo;
+      if (cloud) {
+        const acc = await cloud.account();
+        cloudInfo = { signedIn: !!acc.signedIn, configured: await cloud.isConfigured(), url: await cloud.getBase(), user: acc.user || null, dirty: sync.dirty, lastSync: sync.lastSync, error: sync.error };
+      }
+      const st = await getSettings();
+      return {
+        ok: true, configured: true, unlocked: !!key, cooldownUntil, lockedNow,
+        name: meta.name || '', email: meta.email || '', autoLockMin: st.autoLockMin, keepSignedIn: !!st.keepSignedIn,
+        cloud: cloudInfo,
+      };
+    }
+
+    /* ---------- configuración / desbloqueo ---------- */
+    async function setup({ name, email, passphrase, hint }) {
+      if (await getMeta()) return { ok: false, error: 'La bóveda ya está configurada.' };
+      const pw = String(passphrase || '');
+      if (pw.length < 10) return { ok: false, error: 'La contraseña maestra debe tener al menos 10 caracteres.' };
+      const salt = VPCrypto.hex(VPCrypto.randomBytes(16));
+      const key = await VPCrypto.deriveKey(pw, salt);
+      const meta = {
+        id: randomId(), version: 4, kdf: 'PBKDF2-SHA256', iterations: VPCrypto.ITERATIONS, salt,
+        verifier: await VPCrypto.makeVerifier(key),
+        hint: String(hint || '').trim().slice(0, 80),
+        name: String(name || '').trim().slice(0, 60), email: String(email || '').trim().slice(0, 120),
+        createdAt: now(),
+      };
+      mem.meta = meta;
+      mem.key = key;
+      mem.lastActivity = now();
+      mem.failCount = 0; mem.cooldownUntil = 0;
+      const raw = {
+        id: meta.id, salt, createdAt: now(), updatedAt: now(), count: 0, rev: 1,
+        data: await initialV4Data(key, meta.id), dirty: false, pending: null, pendingFull: false,
+      };
+      await storage.setLocal({ meta, vault: raw });
+      setCache(raw, normalizeContainer({ items: [], trash: [], folders: [] }));
+      await persistSession(key);
+      let cloudRes;
+      if (cloud) {
+        const acc = await cloud.account();
+        if (acc.signedIn && await cloud.isConfigured()) {
+          sync.dirty = true;
+          cloudRes = await pushNow();
+        }
+      }
+      return { ok: true, meta: { name: meta.name, email: meta.email }, cloud: cloudRes ? { synced: !!cloudRes.ok, pulled: !!cloudRes.pulled, error: cloudRes.error || '' } : undefined };
+    }
+
+    async function unlock(passphrase) {
+      const meta = await getMeta();
+      if (!meta) return { ok: false, error: 'Todavía no hay ninguna bóveda configurada.' };
+      const t = now();
+      if (mem.cooldownUntil > t) {
+        return { ok: false, error: `Demasiados intentos fallidos. Espera ${Math.ceil((mem.cooldownUntil - t) / 1000)} s.`, cooldownUntil: mem.cooldownUntil };
+      }
+      mem.cooldownUntil = 0;
+      const key = await VPCrypto.deriveKey(passphrase, meta.salt);
+      const ok = await VPCrypto.verify(key, meta.verifier);
+      if (!ok) {
+        mem.failCount += 1;
+        if (mem.failCount >= MAX_FAILS) {
+          // Pausa tras demasiados fallos seguidos; una maestra correcta durante la pausa no entra.
+          mem.cooldownUntil = t + COOLDOWN_MS;
+          mem.failCount = 0;
+          return { ok: false, error: `Demasiados intentos fallidos. Espera ${Math.ceil(COOLDOWN_MS / 1000)} s.`, cooldownUntil: mem.cooldownUntil };
+        }
+        return { ok: false, error: 'Contraseña maestra incorrecta.' };
+      }
+      mem.key = key;
+      mem.lastActivity = t;
+      mem.failCount = 0; mem.cooldownUntil = 0;
+      await persistSession(key);
+      return { ok: true, meta: { name: meta.name || '', email: meta.email || '' } };
+    }
+
+    async function checkInactivity() {
+      if (await isKeepSignedIn()) {
+        // Con «Mantener sesión» no se bloquea por inactividad.
+        if (mem.key) mem.lastActivity = now();
+        return false;
+      }
+      const key = await ensureKey(); // ensureKey aplica el bloqueo si venció
+      if (!key) return !!mem.autoLocked;
+      const left = (await autoLockMs()) - (now() - mem.lastActivity);
+      if (left <= 0) { await hardLock('inactividad'); return true; }
+      await setAlarm(ALARM, now() + left);
+      return false;
+    }
+
+    /* ---------- entradas ---------- */
+    function normalizeHost(host) {
+      return String(host || '').toLowerCase().replace(/^www\./, '').trim();
+    }
+
+    // Host de URL: la lógica vive en util.js para que todas las vistas coincidan.
+    const hostFromUrl = VP.hostFromUrl;
+
+    function normalizeType(type) {
+      return ENTRY_TYPES.includes(type) ? type : 'password';
+    }
+
+    function normalizeFolderName(name) {
+      return String(name == null ? '' : name).trim().slice(0, 40);
+    }
+
+    function normalizeFolderList(list) {
+      const seen = new Map();
+      for (const raw of list || []) {
+        const name = normalizeFolderName(raw && typeof raw === 'object' ? raw.name : raw);
+        if (!name) continue;
+        const key = name.toLocaleLowerCase('es');
+        if (!seen.has(key)) seen.set(key, name);
+      }
+      return [...seen.values()].sort((a, b) => a.localeCompare(b, 'es'));
+    }
+
+    function cardBrandOf(digits) {
+      const n = String(digits || '');
+      if (/^4/.test(n)) return 'Visa';
+      if (/^(5[1-5]|2(2[2-9]|[3-6]\d|7[01]|720))/.test(n)) return 'Mastercard';
+      if (/^3[47]/.test(n)) return 'Amex';
+      if (/^6(011|5)/.test(n)) return 'Discover';
+      return n ? 'Otra' : '';
+    }
+
+    function isValidFileData(s) {
+      return /^data:[\w.+-]+\/[\w.+-]+(?:;[^,;]+)*;base64,[A-Za-z0-9+/=]+$/.test(String(s || ''));
+    }
+
+    function cleanEntry(e) {
+      const t = now();
+      const type = normalizeType(e.type);
+      const str = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
+      const out = {
+        id: e.id || randomId(),
+        type,
+        title: str(e.title, 120),
+        folder: normalizeFolderName(e.folder),
+        favorite: !!e.favorite,
+        notes: '',
+        favicon: typeof e.favicon === 'string' && /^data:image\/(png|jpeg|jpg|webp|gif|x-icon|vnd\.microsoft\.icon|svg\+xml)[;,]/i.test(e.favicon) && e.favicon.length < 60000 ? e.favicon : '',
+        createdAt: Number(e.createdAt) || t,
+        updatedAt: Number(e.updatedAt) || t,
+        lastUsedAt: Number(e.lastUsedAt) || 0,
+        copyCount: Number(e.copyCount) || 0,
+        useCount: Number(e.useCount) || 0,
+        deletedAt: Number(e.deletedAt) || 0,
+        url: '',
+        host: '',
+        username: '',
+        password: '',
+        rpId: '',
+        credentialId: '',
+        publicKey: '',
+        privateKey: '',
+        cardholder: '',
+        cardNumber: '',
+        cardBrand: '',
+        expMonth: '',
+        expYear: '',
+        cvv: '',
+        contactName: '',
+        email: '',
+        phone: '',
+        address: '',
+        company: '',
+        documentType: '',
+        documentNumber: '',
+        documentHolder: '',
+        documentExpiry: '',
+        documentIssuer: '',
+        fileName: '',
+        mimeType: '',
+        fileData: '',
+        fileSize: 0,
+      };
+
+      if (type === 'password') {
+        out.url = str(e.url, 500);
+        out.host = normalizeHost(e.host || '');
+        out.username = str(e.username, 200);
+        out.password = String(e.password == null ? '' : e.password);
+        out.notes = String(e.notes == null ? '' : e.notes).slice(0, 4000);
+        // Dominio desde la URL o el título si no venía. Si la URL es una IP o
+        // localhost con puerto (p. ej. http://127.0.0.1:8080), se conserva el
+        // puerto en el host: si no, todos los sitios locales colisionarían.
+        if (!out.host && out.url) out.host = hostFromUrl(out.url);
+        if (!out.host && out.title) out.host = normalizeHost(VP.hostnameOf('https://' + out.title));
+        if (!out.url && out.host) out.url = 'https://' + out.host;
+        if (!out.title) out.title = str(VP.baseName(out.host) || out.host || 'Sin título', 120);
+      } else if (type === 'passkey') {
+        out.url = str(e.url, 500);
+        const rp = normalizeHost(e.rpId || '');
+        out.host = normalizeHost(e.host || '') || rp;
+        if (!out.host && out.url) out.host = hostFromUrl(out.url);
+        if (!out.host && out.title) out.host = normalizeHost(VP.hostnameOf('https://' + out.title));
+        out.rpId = out.host || rp;
+        if (!out.url && out.host) out.url = 'https://' + out.host;
+        out.username = str(e.username, 200);
+        out.credentialId = str(e.credentialId, 2048);
+        out.publicKey = str(e.publicKey, 8192);
+        out.privateKey = String(e.privateKey == null ? '' : e.privateKey).slice(0, 16384);
+        out.notes = String(e.notes == null ? '' : e.notes).slice(0, 4000);
+        if (!out.title) out.title = str(VP.baseName(out.host) || out.rpId || out.username || 'Passkey', 120);
+      } else if (type === 'note') {
+        out.notes = String(e.notes == null ? '' : e.notes).slice(0, 20000);
+        if (!out.title) out.title = 'Nota segura';
+      } else if (type === 'card') {
+        out.cardholder = str(e.cardholder, 120);
+        out.cardNumber = String(e.cardNumber == null ? '' : e.cardNumber).replace(/\D/g, '').slice(0, 24);
+        out.cardBrand = cardBrandOf(out.cardNumber);
+        out.expMonth = String(e.expMonth == null ? '' : e.expMonth).replace(/\D/g, '').slice(0, 2);
+        out.expYear = String(e.expYear == null ? '' : e.expYear).replace(/\D/g, '').slice(0, 4);
+        out.cvv = String(e.cvv == null ? '' : e.cvv).replace(/\D/g, '').slice(0, 4);
+        out.notes = String(e.notes == null ? '' : e.notes).slice(0, 4000);
+        if (!out.title) out.title = str(out.cardBrand && out.cardNumber ? `${out.cardBrand} •••• ${out.cardNumber.slice(-4)}` : 'Tarjeta', 120);
+      } else if (type === 'contact') {
+        out.contactName = str(e.contactName, 120);
+        out.email = str(e.email, 200);
+        out.phone = str(e.phone, 60);
+        out.address = str(e.address, 300);
+        out.company = str(e.company, 120);
+        out.notes = String(e.notes == null ? '' : e.notes).slice(0, 4000);
+        if (!out.title) out.title = str(out.contactName || out.email || out.phone || 'Contacto', 120);
+      } else if (type === 'document') {
+        out.documentType = str(e.documentType, 40);
+        out.documentNumber = str(e.documentNumber, 100);
+        out.documentHolder = str(e.documentHolder, 120);
+        out.documentExpiry = str(e.documentExpiry, 20);
+        out.documentIssuer = str(e.documentIssuer, 120);
+        out.fileName = str(e.fileName, 200);
+        const rawFile = typeof e.fileData === 'string' ? e.fileData.trim() : '';
+        const validFile = isValidFileData(rawFile) && rawFile.length <= DOC_MAX_DATA_URL;
+        out.fileData = validFile ? rawFile : '';
+        if (out.fileData) {
+          const comma = out.fileData.indexOf(',');
+          const meta = out.fileData.slice(5, comma);
+          out.mimeType = str(e.mimeType || meta.split(';')[0], 120);
+          const b64 = out.fileData.slice(comma + 1);
+          out.fileSize = Number(e.fileSize) > 0 ? Math.round(Number(e.fileSize)) : Math.max(0, Math.floor((b64.length * 3) / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0));
+        } else {
+          out.mimeType = '';
+          out.fileSize = 0;
+        }
+        out.notes = String(e.notes == null ? '' : e.notes).slice(0, 4000);
+        if (!out.title) out.title = str(out.fileName || out.documentNumber || 'Documento', 120);
+      }
+      return out;
+    }
+
+    /** Normaliza el contenido descifrado (array antiguo o contenedor v2). */
+    function normalizeContainer(payload) {
+      let itemsRaw = [];
+      let trashRaw = [];
+      let foldersRaw = [];
+      if (Array.isArray(payload)) {
+        itemsRaw = payload;
+      } else if (payload && typeof payload === 'object') {
+        itemsRaw = Array.isArray(payload.items) ? payload.items : (Array.isArray(payload.entries) ? payload.entries : []);
+        trashRaw = Array.isArray(payload.trash) ? payload.trash : [];
+        foldersRaw = Array.isArray(payload.folders) ? payload.folders : [];
+      }
+      const items = [];
+      const seen = new Set();
+      for (const raw of itemsRaw) {
+        if (!raw || typeof raw !== 'object') continue;
+        const c = cleanEntry(Object.assign({}, raw, { deletedAt: 0 }));
+        if (seen.has(c.id)) c.id = randomId();
+        seen.add(c.id);
+        items.push(c);
+      }
+      const trash = [];
+      for (const raw of trashRaw) {
+        if (!raw || typeof raw !== 'object') continue;
+        const c = cleanEntry(raw);
+        if (!c.deletedAt) c.deletedAt = now();
+        if (seen.has(c.id)) c.id = randomId();
+        seen.add(c.id);
+        trash.push(c);
+      }
+      const folders = normalizeFolderList(foldersRaw.concat(items.map((e) => e.folder), trash.map((e) => e.folder)));
+      return { version: 2, items, trash, folders };
+    }
+
+    /** Elimina de la papelera los elementos con más de 30 días. Devuelve cuántos quitó. */
+    function purgeExpiredFrom(data, t) {
+      const before = data.trash.length;
+      data.trash = data.trash.filter((e) => (Number(e.deletedAt) || 0) + TRASH_RETENTION_MS > t);
+      return before - data.trash.length;
+    }
+
+    function entryError(entry, type) {
+      if (type === 'passkey' && !entry.credentialId) return 'Indica el ID de la credencial de la passkey.';
+      if (type === 'card' && !/^\d{12,19}$/.test(entry.cardNumber)) return 'El número de tarjeta debe tener entre 12 y 19 dígitos.';
+      if (type === 'contact' && !entry.contactName && !entry.email && !entry.phone) return 'Indica al menos un nombre, correo o teléfono del contacto.';
+      if (type === 'note' && !entry.notes.trim()) return 'Escribe el contenido de la nota segura.';
+      if (type === 'document' && !entry.fileData && !entry.fileName && !entry.documentNumber && !entry.documentHolder && (!entry.title || entry.title === 'Documento')) return 'Añade al menos un título, un archivo o un número de documento.';
+      return '';
+    }
+
+    function checkFilePayload(type, rawFile) {
+      if (type !== 'document' || !rawFile) return '';
+      if (typeof rawFile !== 'string') return 'El archivo adjunto no es válido.';
+      if (rawFile.length > DOC_MAX_DATA_URL) return 'El documento es demasiado grande (máximo 1 MB).';
+      if (!isValidFileData(rawFile)) return 'El archivo adjunto no es válido.';
+      return '';
+    }
+
+    /** Lo que viaja a la tarjeta incrustada en las webs: nunca incluye secretos. */
+    function tldrOf(e) {
+      const type = normalizeType(e.type);
+      const out = {
+        id: e.id, type, title: e.title, url: e.url, host: e.host,
+        folder: e.folder, favorite: !!e.favorite, favicon: e.favicon,
+        createdAt: e.createdAt, updatedAt: e.updatedAt, lastUsedAt: e.lastUsedAt,
+        notes: e.notes || '',
+      };
+      if (type === 'password') {
+        out.username = e.username || '';
+      } else if (type === 'passkey') {
+        out.username = e.username || '';
+        out.rpId = e.rpId || e.host || '';
+        out.credentialId = e.credentialId || '';
+      } else if (type === 'card') {
+        out.cardholder = e.cardholder || '';
+        out.cardBrand = e.cardBrand || '';
+        out.cardLast4 = String(e.cardNumber || '').slice(-4);
+        out.expMonth = e.expMonth || '';
+        out.expYear = e.expYear || '';
+      } else if (type === 'contact') {
+        out.contactName = e.contactName || '';
+        out.email = e.email || '';
+        out.phone = e.phone || '';
+        out.company = e.company || '';
+        out.address = e.address || '';
+      } else if (type === 'document') {
+        out.documentType = e.documentType || '';
+        out.documentNumber = e.documentNumber || '';
+        out.documentHolder = e.documentHolder || '';
+        out.documentExpiry = e.documentExpiry || '';
+        out.documentIssuer = e.documentIssuer || '';
+        out.fileName = e.fileName || '';
+        out.mimeType = e.mimeType || '';
+        out.fileSize = e.fileSize || 0;
+        out.hasFile = !!e.fileData;
+      }
+      return out;
+    }
+
+    /** Entrada completa para el popup/panel (incluye secretos ya descifrados). */
+    function fullOf(e, opts = {}) {
+      const type = normalizeType(e.type);
+      const out = Object.assign(tldrOf(e), {
+        copyCount: e.copyCount || 0,
+        useCount: e.useCount || 0,
+        strength: type === 'password' ? scorePassword(e.password) : 0,
+      });
+      if (type === 'password') {
+        out.password = e.password || '';
+      } else if (type === 'passkey') {
+        out.publicKey = e.publicKey || '';
+        out.privateKey = e.privateKey || '';
+      } else if (type === 'card') {
+        out.cardNumber = e.cardNumber || '';
+        out.cvv = e.cvv || '';
+      } else if (type === 'document') {
+        if (!opts.omitFile) out.fileData = e.fileData || '';
+      }
+      return out;
+    }
+
+    function healthOf(items) {
+      let weak = 0, reused = 0, total = 0, empty = 0;
+      const buckets = new Map();
+      for (const e of items) {
+        if (normalizeType(e.type) !== 'password') continue;
+        if (!e.password) { empty++; continue; }
+        total++;
+        if (scorePassword(e.password) <= 2) weak++;
+        buckets.set(e.password, (buckets.get(e.password) || 0) + 1);
+      }
+      for (const n of buckets.values()) if (n > 1) reused += n;
+      return { weak, reused, total, empty };
+    }
+
+    function sortEntries(items) {
+      return items.slice().sort((a, b) => (b.favorite - a.favorite) || (b.updatedAt - a.updatedAt) || (b.createdAt - a.createdAt));
+    }
+
+    function entrySearchText(e) {
+      return [
+        e.title, e.username, e.host, e.notes, e.folder, e.url,
+        e.email, e.phone, e.contactName, e.company, e.address,
+        e.cardholder, String(e.cardNumber || '').slice(-4), e.cardBrand,
+        e.documentNumber, e.documentHolder, e.documentIssuer, e.fileName, e.documentType,
+        e.rpId, e.credentialId,
+      ].map((v) => String(v == null ? '' : v).toLowerCase()).join('\n');
+    }
+
+    function foldersFor(items, explicit) {
+      return normalizeFolderList((explicit || []).concat(items.map((e) => e.folder).filter(Boolean)));
+    }
+
+    async function list({ query, category, folder, type } = {}) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      let items = v.items;
+      const cat = String(category || '');
+      const typeFilter = type || (cat.startsWith('type:') ? cat.slice(5) : '');
+      if (typeFilter) items = items.filter((e) => normalizeType(e.type) === typeFilter);
+      if (cat === 'favorites') items = items.filter((e) => e.favorite);
+      if (cat === 'weak') items = items.filter((e) => normalizeType(e.type) === 'password' && e.password && scorePassword(e.password) <= 2);
+      if (cat === 'reused') {
+        const counts = new Map();
+        v.items.forEach((e) => { if (normalizeType(e.type) === 'password' && e.password) counts.set(e.password, (counts.get(e.password) || 0) + 1); });
+        items = items.filter((e) => normalizeType(e.type) === 'password' && e.password && counts.get(e.password) > 1);
+      }
+      if (folder) items = items.filter((e) => e.folder === folder);
+      const q = String(query || '').trim().toLowerCase();
+      if (q) items = items.filter((e) => entrySearchText(e).includes(q));
+      const folders = foldersFor(v.items, v.folders);
+      const byType = {};
+      for (const t of ENTRY_TYPES) byType[t] = 0;
+      for (const e of v.items) byType[normalizeType(e.type)] = (byType[normalizeType(e.type)] || 0) + 1;
+      return {
+        ok: true,
+        entries: sortEntries(items).map((e) => fullOf(e, { omitFile: true })),
+        stats: {
+          total: v.items.length,
+          passwords: byType.password || 0,
+          byType,
+          folders,
+          favorites: v.items.filter((e) => e.favorite).length,
+          trash: v.trash.length,
+        },
+        health: healthOf(v.items),
+      };
+    }
+
+    async function detail({ id }) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const e = v.items.find((x) => x.id === id);
+      if (!e) return { ok: false, error: 'Ese elemento ya no existe.' };
+      return { ok: true, entry: fullOf(e) };
+    }
+
+    async function findForHost({ host, hosts } = {}) {
+      const wanted = new Set((Array.isArray(hosts) ? hosts : [host]).map(normalizeHost).filter(Boolean));
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const items = sortByUsage(v.items.filter((e) => normalizeType(e.type) === 'password' && wanted.has(e.host))).map(tldrOf);
+      return { ok: true, tldrs: items };
+    }
+
+    /** Correos guardados en la bóveda (únicos, sin contraseñas) para sugerirlos en formularios de alta. */
+    async function knownEmails() {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const seen = new Map();
+      for (const e of sortByUsage(v.items.filter((x) => normalizeType(x.type) === 'password'))) {
+        const email = String(e.username || '').trim();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) continue;
+        const key = email.toLowerCase();
+        if (!seen.has(key)) seen.set(key, { email, host: e.host || '', count: 0, lastUsedAt: e.lastUsedAt || 0 });
+        seen.get(key).count += 1;
+      }
+      const emails = [...seen.values()].sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0) || (b.count - a.count) || a.email.localeCompare(b.email));
+      return { ok: true, emails };
+    }
+
+    /** Todas las credenciales guardadas como resúmenes (sin contraseña) para reutilizarlas en un alta. */
+    async function savedCredentials() {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      return { ok: true, entries: sortEntries(v.items.filter((x) => normalizeType(x.type) === 'password')).map(tldrOf) };
+    }
+
+    function sortByUsage(items) {
+      return items.slice().sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0) || (b.updatedAt - a.updatedAt));
+    }
+
+    async function reveal({ id }) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const e = v.items.find((x) => x.id === id);
+      if (!e) return { ok: false, error: 'Esa contraseña ya no existe.' };
+      if (normalizeType(e.type) !== 'password') return { ok: false, error: 'Ese elemento no es una contraseña.' };
+      return { ok: true, id: e.id, username: e.username, password: e.password };
+    }
+
+    function entryDedupeKey(e) {
+      const type = normalizeType(e.type);
+      if (type === 'password') return ['p', e.host, e.username, e.password].join('\u0001');
+      return [type, e.title, e.credentialId, e.cardNumber, e.contactName, e.email, e.documentNumber, e.fileName, e.notes].join('\u0001');
+    }
+
+    async function saveEntry(payload) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const items = v.items;
+      const p = payload || {};
+      const t = now();
+      const idx = p.id ? items.findIndex((e) => e.id === p.id) : -1;
+      if (idx >= 0) {
+        const prev = items[idx];
+        const type = normalizeType(p.type || prev.type);
+        const rawFile = type === 'document' ? (p.fileData !== undefined ? p.fileData : prev.fileData) : '';
+        const fileErr = checkFilePayload(type, rawFile);
+        if (fileErr) return { ok: false, error: fileErr };
+        const merged = cleanEntry(Object.assign({}, prev, p, {
+          id: prev.id, type, createdAt: prev.createdAt, updatedAt: t,
+          lastUsedAt: prev.lastUsedAt, useCount: prev.useCount, copyCount: prev.copyCount, deletedAt: 0,
+        }));
+        const err = entryError(merged, type);
+        if (err) return { ok: false, error: err };
+        items[idx] = merged;
+        await saveVault(v);
+        return { ok: true, entry: fullOf(merged), created: false };
+      }
+      const type = normalizeType(p.type || 'password');
+      const rawFile = type === 'document' ? p.fileData : '';
+      const fileErr = checkFilePayload(type, rawFile);
+      if (fileErr) return { ok: false, error: fileErr };
+      const entry = cleanEntry(Object.assign({}, p, { type, createdAt: t, updatedAt: t, deletedAt: 0, lastUsedAt: 0, useCount: 0, copyCount: 0 }));
+      const err = entryError(entry, type);
+      if (err) return { ok: false, error: err };
+      // Duplicado exacto (solo contraseñas): mismo host + usuario + contraseña
+      if (type === 'password') {
+        const host = entry.host || normalizeHost(p.host || hostFromUrl(p.url || '') || (p.title ? VP.hostnameOf('https://' + p.title) : ''));
+        const user = String(p.username || '').trim();
+        const dup = items.find((e) => normalizeType(e.type) === 'password' && e.host === host && e.username === user && e.password === String(p.password || ''));
+        if (dup) {
+          dup.updatedAt = t;
+          await saveVault(v);
+          return { ok: true, entry: fullOf(dup), created: false, duplicate: true };
+        }
+      }
+      // Reemplazo explícito (autoguardado sobre una entrada existente del mismo host y usuario)
+      if (p.replaceId && type === 'password') {
+        const ri = items.findIndex((e) => e.id === p.replaceId);
+        if (ri >= 0) {
+          const prev = items[ri];
+          items[ri] = cleanEntry(Object.assign({}, prev, p, {
+            id: prev.id, type, createdAt: prev.createdAt, updatedAt: t,
+            lastUsedAt: prev.lastUsedAt, useCount: prev.useCount, copyCount: prev.copyCount, deletedAt: 0,
+          }));
+          await saveVault(v);
+          return { ok: true, entry: fullOf(items[ri]), created: false, updated: true };
+        }
+      }
+      items.push(entry);
+      await saveVault(v);
+      return { ok: true, entry: fullOf(entry), created: true };
+    }
+
+    /** Mueve un elemento a la papelera (30 días de recuperación). */
+    async function deleteEntry({ id } = {}) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const idx = v.items.findIndex((e) => e.id === id);
+      if (idx < 0) return { ok: false, error: 'Ese elemento ya no existe.' };
+      const t = now();
+      const [e] = v.items.splice(idx, 1);
+      e.deletedAt = t;
+      e.updatedAt = t;
+      v.trash.push(e);
+      await saveVault(v);
+      return { ok: true, trashed: true, id: e.id, purgeAt: t + TRASH_RETENTION_MS, retentionDays: TRASH_RETENTION_DAYS };
+    }
+
+    async function listTrash() {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const t = now();
+      const entries = v.trash.slice().sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0)).map((e) => Object.assign(tldrOf(e), {
+        deletedAt: e.deletedAt,
+        purgeAt: (e.deletedAt || 0) + TRASH_RETENTION_MS,
+        daysLeft: Math.max(1, Math.ceil(((e.deletedAt || 0) + TRASH_RETENTION_MS - t) / DAY_MS)),
+      }));
+      return { ok: true, entries, retentionDays: TRASH_RETENTION_DAYS, purged: v.purged || 0 };
+    }
+
+    async function restoreEntry({ id } = {}) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const idx = v.trash.findIndex((e) => e.id === id);
+      if (idx < 0) return { ok: false, error: 'Ese elemento ya no está en la papelera.' };
+      const [e] = v.trash.splice(idx, 1);
+      e.deletedAt = 0;
+      e.updatedAt = now();
+      v.items.push(e);
+      await saveVault(v);
+      return { ok: true, entry: fullOf(e) };
+    }
+
+    async function deleteForever({ id } = {}) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const idx = v.trash.findIndex((e) => e.id === id);
+      if (idx < 0) return { ok: false, error: 'Ese elemento ya no está en la papelera.' };
+      v.trash.splice(idx, 1);
+      await saveVault(v);
+      return { ok: true };
+    }
+
+    async function emptyTrash() {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const removed = v.trash.length;
+      if (!removed) return { ok: true, removed: 0 };
+      v.trash = [];
+      await saveVault(v);
+      return { ok: true, removed };
+    }
+
+    async function purgeTrash() {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      return { ok: true, purged: v.purged || 0, remaining: v.trash.length };
+    }
+
+    /* ---------- carpetas ---------- */
+    async function listFolders() {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const folders = foldersFor(v.items, v.folders);
+      const counts = {};
+      for (const f of folders) counts[f] = v.items.filter((e) => e.folder === f).length;
+      return { ok: true, folders, counts };
+    }
+
+    async function createFolder({ name } = {}) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const n = normalizeFolderName(name);
+      if (!n) return { ok: false, error: 'Escribe un nombre para la carpeta.' };
+      const exists = foldersFor(v.items, v.folders).some((f) => f.toLocaleLowerCase('es') === n.toLocaleLowerCase('es'));
+      if (exists) return { ok: false, error: 'Ya existe una carpeta con ese nombre.' };
+      v.folders.push(n);
+      v.folders = normalizeFolderList(v.folders);
+      await saveVault(v);
+      return { ok: true, name: n, folders: v.folders };
+    }
+
+    async function renameFolder({ name, newName } = {}) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const oldN = normalizeFolderName(name);
+      const newN = normalizeFolderName(newName);
+      if (!oldN || !newN) return { ok: false, error: 'Escribe el nombre de la carpeta.' };
+      const folders = foldersFor(v.items, v.folders);
+      const oldLow = oldN.toLocaleLowerCase('es');
+      const idx = folders.findIndex((f) => f.toLocaleLowerCase('es') === oldLow);
+      if (idx < 0) return { ok: false, error: 'Esa carpeta no existe.' };
+      const oldName = folders[idx];
+      const newLow = newN.toLocaleLowerCase('es');
+      if (newLow !== oldLow && folders.some((f) => f.toLocaleLowerCase('es') === newLow)) return { ok: false, error: 'Ya existe una carpeta con ese nombre.' };
+      let renamed = 0;
+      const apply = (e) => { if (e.folder && e.folder.toLocaleLowerCase('es') === oldLow) { e.folder = newN; e.updatedAt = now(); renamed++; } };
+      v.items.forEach(apply);
+      v.trash.forEach(apply);
+      v.folders = normalizeFolderList(folders.map((f) => (f === oldName ? newN : f)));
+      await saveVault(v);
+      return { ok: true, name: newN, renamed, folders: v.folders };
+    }
+
+    async function deleteFolder({ name } = {}) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const n = normalizeFolderName(name);
+      if (!n) return { ok: false, error: 'Esa carpeta no existe.' };
+      const low = n.toLocaleLowerCase('es');
+      const folders = foldersFor(v.items, v.folders);
+      const target = folders.find((f) => f.toLocaleLowerCase('es') === low);
+      if (!target) return { ok: false, error: 'Esa carpeta no existe.' };
+      let moved = 0;
+      const clear = (e) => { if (e.folder && e.folder.toLocaleLowerCase('es') === low) { e.folder = ''; e.updatedAt = now(); moved++; } };
+      v.items.forEach(clear);
+      v.trash.forEach(clear);
+      v.folders = folders.filter((f) => f !== target);
+      await saveVault(v);
+      return { ok: true, moved };
+    }
+
+    async function updateMeta(patch) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const items = v.items;
+      const e = items.find((x) => x.id === patch.id);
+      if (!e) return { ok: false, error: 'Ese elemento ya no existe.' };
+      if (patch.favorite !== undefined) e.favorite = !!patch.favorite;
+      if (patch.folder !== undefined) e.folder = normalizeFolderName(patch.folder);
+      e.updatedAt = now();
+      await saveVault(v);
+      return { ok: true, entry: fullOf(e, { omitFile: true }) };
+    }
+
+    async function touchUse({ id, kind } = {}) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const e = v.items.find((x) => x.id === id);
+      if (!e) return { ok: false };
+      e.lastUsedAt = now();
+      if (kind === 'copy') e.copyCount = (e.copyCount || 0) + 1;
+      else e.useCount = (e.useCount || 0) + 1;
+      await saveVault(v);
+      return { ok: true };
+    }
+
+    /** ¿Existe ya esta contraseña para el host? Devuelve la entrada que se reemplazaría. */
+    async function checkSave({ host, username, password } = {}) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const items = v.items.filter((e) => normalizeType(e.type) === 'password');
+      // El host puede llegar con o sin puerto; normalizamos como lo haría una URL.
+      const h = hostFromUrl(host) || normalizeHost(host);
+      const u = String(username || '').trim();
+      const samePass = items.find((e) => e.host === h && e.password === password);
+      if (samePass) return { ok: true, exists: true, entry: tldrOf(samePass) };
+      const sameUser = u ? items.find((e) => e.host === h && e.username === u) : null;
+      return { ok: true, exists: false, entry: sameUser ? tldrOf(sameUser) : null };
+    }
+
+
+    /* ---------- bóveda remota (AsyncVault): fusionar sin desbloquear ---------- */
+    /**
+     * Crea la bóveda local a partir de la remota (cuando este navegador aún no
+     * tiene ninguna) y la deja desbloqueada. La contraseña maestra la valida el
+     * verificador igual que en `unlock`.
+     */
+    async function importRemote({ passphrase, salt, iterations, verifier, id, blob, data: remoteData, hint, name, email, remoteUpdatedAt }) {
+      if (await getMeta()) return { ok: false, error: 'La bóveda ya está configurada.' };
+      const t = now();
+      if (mem.cooldownUntil > t) {
+        return { ok: false, error: `Demasiados intentos fallidos. Espera ${Math.ceil((mem.cooldownUntil - t) / 1000)} s.`, cooldownUntil: mem.cooldownUntil };
+      }
+      const key = await VPCrypto.deriveKey(passphrase, salt, iterations);
+      if (!(await VPCrypto.verify(key, verifier))) {
+        mem.failCount += 1;
+        if (mem.failCount >= MAX_FAILS) {
+          mem.cooldownUntil = t + COOLDOWN_MS; mem.failCount = 0;
+          return { ok: false, error: `Demasiados intentos fallidos. Espera ${Math.ceil(COOLDOWN_MS / 1000)} s.`, cooldownUntil: mem.cooldownUntil };
+        }
+        return { ok: false, error: 'Contraseña maestra incorrecta.' };
+      }
+      let container;
+      const remoteV4 = isV4Data(remoteData);
+      try {
+        if (remoteV4) container = await decryptV4Data(remoteData, key, id);
+        else if (isV3Data(remoteData)) container = await decryptV3Data(remoteData, key, id);
+        else if (blob) container = normalizeContainer(await VPCrypto.decrypt(blob, key, VAULT_AAD_PREFIX + ':' + id));
+        else container = normalizeContainer({ items: [], trash: [], folders: [] });
+      } catch { await hardLock(); return { ok: false, locked: true, error: 'No se pudo descifrar la bóveda.' }; }
+      const createdAt = Number(new Date()) || t;
+      const meta = {
+        id, version: remoteV4 ? 4 : (isV3Data(remoteData) ? 3 : 1), kdf: 'PBKDF2-SHA256', iterations: iterations || VPCrypto.ITERATIONS, salt,
+        verifier, hint: String(hint || '').slice(0, 80), name: String(name || '').slice(0, 60),
+        email: String(email || '').slice(0, 120), createdAt,
+      };
+      const remoteMs = b64TimestampMs(remoteUpdatedAt);
+      const remoteIso = typeof remoteUpdatedAt === 'string' ? remoteUpdatedAt : isoFromMs(remoteMs);
+      const raw = {
+        id: meta.id, salt, kdf: meta.kdf, iterations: meta.iterations, verifier, createdAt, updatedAt: now(),
+        remoteUpdatedAt: remoteMs, remoteUpdatedAtIso: remoteIso, count: container.items.length,
+        rev: 1, dirty: false, pending: null, pendingFull: false,
+      };
+      if (remoteV4) {
+        raw.data = remoteData;
+      } else {
+        // Bóveda remota v3/blob: se reconstruye en v4 (cifrado nuevo) y se
+        // programa la subida completa para actualizar el servidor.
+        const built = await buildV4Data(container, null, null, key, id);
+        raw.data = built.data;
+        raw.rev = 2;
+        raw.dirty = true;
+        raw.pending = null;
+        raw.pendingFull = true;
+      }
+      await storage.setLocal({ meta, vault: raw });
+      setCache(raw, container);
+      mem.meta = meta; mem.key = key; mem.lastActivity = t; mem.failCount = 0; mem.cooldownUntil = 0;
+      await persistSession(key);
+      sync.dirty = !!raw.dirty; sync.remoteUpdatedAt = remoteIso || remoteUpdatedAt || null; sync.baseUpdatedAt = sync.remoteUpdatedAt; sync.error = '';
+      if (raw.dirty && cloud) schedulePush();
+      return { ok: true, meta: { name: meta.name, email: meta.email } };
+    }
+
+    /* ---------- importar / exportar ---------- */
+    /** Convierte una entrada importada (posiblemente de otro gestor) al modelo actual. */
+    function fromImport(raw) {
+      const type = normalizeType(raw.type || 'password');
+      if (type === 'password') {
+        if (typeof raw.password !== 'string' || !raw.password) return null;
+        return cleanEntry({
+          type,
+          title: raw.title || raw.name || '', url: raw.url || '', host: raw.host || raw.hostname || raw.domain || '',
+          username: raw.username || raw.user || raw.email || '', password: raw.password,
+          notes: raw.notes || raw.note || '', folder: raw.folder || raw.group || '', favorite: !!raw.favorite,
+        });
+      }
+      if (type === 'document' && checkFilePayload(type, raw.fileData)) return null;
+      return cleanEntry(Object.assign({}, raw, {
+        type,
+        title: raw.title || raw.name || '',
+        notes: raw.notes || raw.note || '',
+        folder: raw.folder || raw.group || '',
+        favorite: !!raw.favorite,
+        contactName: raw.contactName || (type === 'contact' ? raw.name || '' : ''),
+        documentType: raw.documentType || '',
+      }));
+    }
+
+    function exportEntry(e) {
+      const type = normalizeType(e.type);
+      const base = { type, title: e.title, notes: e.notes, folder: e.folder, favorite: !!e.favorite };
+      if (type === 'password') return Object.assign(base, { url: e.url, host: e.host, username: e.username, password: e.password });
+      if (type === 'passkey') return Object.assign(base, { url: e.url, host: e.host, rpId: e.rpId, username: e.username, credentialId: e.credentialId, publicKey: e.publicKey, privateKey: e.privateKey });
+      if (type === 'card') return Object.assign(base, { cardholder: e.cardholder, cardNumber: e.cardNumber, cardBrand: e.cardBrand, expMonth: e.expMonth, expYear: e.expYear, cvv: e.cvv });
+      if (type === 'contact') return Object.assign(base, { contactName: e.contactName, email: e.email, phone: e.phone, address: e.address, company: e.company });
+      if (type === 'document') return Object.assign(base, {
+        documentType: e.documentType, documentNumber: e.documentNumber, documentHolder: e.documentHolder,
+        documentExpiry: e.documentExpiry, documentIssuer: e.documentIssuer, fileName: e.fileName,
+        mimeType: e.mimeType, fileSize: e.fileSize, fileData: e.fileData,
+      });
+      return base;
+    }
+
+    async function importItems({ text, replace } = {}) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      let parsed;
+      try { parsed = JSON.parse(text); } catch { return { ok: false, error: 'El archivo no es un JSON válido.' }; }
+      const incoming = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.entries) ? parsed.entries : null);
+      if (!incoming) return { ok: false, error: 'Formato no reconocido: se esperaba una lista de entradas o { "entries": [...] }.' };
+      const work = replace
+        ? { items: [], trash: [], folders: (parsed && !Array.isArray(parsed) && Array.isArray(parsed.folders)) ? normalizeFolderList(parsed.folders) : [] }
+        : { items: v.items, trash: v.trash, folders: v.folders };
+      let added = 0, skipped = 0;
+      const ids = new Set(work.items.concat(work.trash).map((e) => e.id));
+      if (replace && parsed && !Array.isArray(parsed) && Array.isArray(parsed.trash)) {
+        const t = now();
+        for (const raw of parsed.trash) {
+          if (!raw || typeof raw !== 'object') { skipped++; continue; }
+          const e = cleanEntry(raw);
+          e.deletedAt = (Number(raw.deletedAt) || t) + 0;
+          if (raw.fileData === undefined) e.fileData = '';
+          if (ids.has(e.id)) e.id = randomId();
+          ids.add(e.id);
+          work.trash.push(e);
+          added++;
+        }
+      }
+      const seen = new Set(work.items.map(entryDedupeKey));
+      for (const raw of incoming) {
+        if (!raw || typeof raw !== 'object') { skipped++; continue; }
+        const e = fromImport(raw);
+        if (!e) { skipped++; continue; }
+        if (ids.has(e.id)) e.id = randomId();
+        const key = entryDedupeKey(e);
+        if (seen.has(key)) { skipped++; continue; }
+        seen.add(key);
+        ids.add(e.id);
+        work.items.push(e);
+        added++;
+      }
+      work.folders = foldersFor(work.items, work.folders);
+      await saveVault(work);
+      return { ok: true, added, skipped, total: work.items.length };
+    }
+
+    async function importExternal(entries) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const items = v.items;
+      const seen = new Set(items.map((e) => [e.host, e.username, e.password].join('\u0001')));
+      let added = 0, skipped = 0;
+      for (const raw of entries || []) {
+        const host = normalizeHost(raw.host || VP.hostnameOf(raw.url || ('https://' + (raw.origin || ''))));
+        if (!host || !raw.password) { skipped++; continue; }
+        const user = String(raw.username || '').trim();
+        const key = [host, user, raw.password].join('\u0001');
+        if (seen.has(key)) { skipped++; continue; }
+        seen.add(key);
+        items.push(cleanEntry({ title: VP.baseName(host) || host, url: raw.url || `https://${host}`, host, username: user, password: raw.password, folder: 'Importadas' }));
+        added++;
+      }
+      if (added) await saveVault(items);
+      return { ok: true, added, skipped };
+    }
+
+    async function exportData() {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const meta = await getMeta();
+      return {
+        ok: true, app: 'AsyncVault', version: 2, exportedAt: new Date(now()).toISOString(), vaultName: meta && meta.email || '',
+        folders: foldersFor(v.items, v.folders),
+        entries: v.items.map(exportEntry),
+        trash: v.trash.map((e) => Object.assign(exportEntry(e), { deletedAt: e.deletedAt })),
+      };
+    }
+
+    async function clearVault() {
+      await hardLock('borrado');
+      mem.meta = null;
+      mem.failCount = 0; mem.cooldownUntil = 0;
+      sync.dirty = false; sync.remoteUpdatedAt = null; sync.baseUpdatedAt = null;
+      await storage.removeLocal(['meta', 'vault']);
+      let cloudRes;
+      if (cloud) {
+        const acc = await cloud.account();
+        if (acc.signedIn && await cloud.isConfigured()) {
+          const r = await cloud.deleteVault();
+          cloudRes = { synced: !!r.ok, error: r.ok ? '' : (r.error || '') };
+        }
+      }
+      return { ok: true, cloud: cloudRes };
+    }
+
+    async function recoveryHint() {
+      const meta = await getMeta();
+      if (!meta) return { ok: false, error: 'No hay bóveda configurada.' };
+      return { ok: true, hint: meta.hint || '', createdAt: meta.createdAt };
+    }
+
+    /** Cambia la pista de recuperación. Requiere la bóveda desbloqueada. */
+    async function saveHint({ hint } = {}) {
+      const key = await ensureKey();
+      if (!key) return { ok: false, locked: true, error: 'La bóveda está bloqueada.' };
+      const meta = await getMeta();
+      meta.hint = String(hint || '').trim().slice(0, 80);
+      await storage.setLocal({ meta });
+      mem.meta = meta;
+      if (cloud) { sync.dirty = true; schedulePush(); }
+      return { ok: true, hint: meta.hint };
+    }
+
+    async function meta() {
+      const m = await getMeta();
+      if (!m) return { ok: true, configured: false };
+      return { ok: true, configured: true, name: m.name || '', email: m.email || '', createdAt: m.createdAt, hint: m.hint || '', stats: null };
+    }
+
+    return {
+      ALARM, ENTRY_TYPES, TRASH_RETENTION_DAYS, TRASH_RETENTION_MS, DOC_MAX_BYTES,
+      status, setup, unlock, lock, touchActivity, checkInactivity, list, detail, findForHost, knownEmails, savedCredentials, reveal,
+      saveEntry, deleteEntry, updateMeta, touchUse, checkSave,
+      listTrash, restoreEntry, deleteForever, emptyTrash, purgeTrash,
+      listFolders, createFolder, renameFolder, deleteFolder,
+      importItems, importExternal, exportData,
+      clearVault, recoveryHint, saveHint, meta, getSettings, saveSettings, scorePassword, healthOf,
+      syncNow, syncStatus, pushNow, pullFromCloud, importRemote, linkCloud,
+    };
+  }
+
+  root.VP = root.VP || {};
+  root.VP.createVaultActions = createVaultActions;
+  root.VP.scorePassword = scorePassword;
+  if (typeof module !== 'undefined' && module.exports) module.exports = { createVaultActions, scorePassword };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+/* ---- lib/cloud.js ---- */
+/* AsyncVault · cliente de la API (Asyncode Hub orquesta `/api/vault/*`).
+ *
+ * La bóveda viaja CIFRADA (blob AES-GCM generado en el cliente); el servidor
+ * nunca ve la contraseña maestra ni los datos en claro. Este módulo solo habla
+ * HTTP y traduce errores a mensajes en español.
+ *
+ * `createCloudClient({ fetch, getBase, getToken, getDeviceName })` devuelve
+ * las operaciones. La capa con la sesión de `chrome.storage` vive en
+ * `createCloudEnv` (más abajo), que `background.js` usa como `cloud` para
+ * `VP.createVaultActions(env)`.
+ */
+(function (root) {
+  'use strict';
+
+  /** Normaliza la URL base: sin barra final; si no lleva esquema, https. */
+  function normalizeBase(raw) {
+    let base = String(raw || '').trim();
+    if (!base) return '';
+    if (!/^https?:\/\//i.test(base)) base = 'https://' + base;
+    return base.replace(/\/+$/, '');
+  }
+
+  /** ¿Es una URL http(s) válida? */
+  function isValidBase(raw) {
+    const base = normalizeBase(raw);
+    if (!base) return false;
+    try {
+      const u = new URL(base);
+      return (u.protocol === 'https:' || u.protocol === 'http:') && !!u.hostname;
+    } catch { return false; }
+  }
+
+  function createCloudClient(opts = {}) {
+    const doFetch = opts.fetch || ((...args) => fetch(...args));
+    const rawBase = () => (opts.getBase ? opts.getBase() : '');
+    const token = (override) => override || (opts.getToken ? opts.getToken() : '') || '';
+    const deviceName = () => (opts.getDeviceName ? opts.getDeviceName() : '') || 'AsyncVault (Chrome)';
+
+    async function request(method, path, { body, auth = true, timeoutMs = 20000, token: tokenOverride = '' } = {}) {
+      const base = normalizeBase(await rawBase());
+      if (!base) return { ok: false, offline: true, error: 'Configura la URL del servidor de AsyncVault en Ajustes.' };
+      const headers = { Accept: 'application/json' };
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      if (auth) {
+        const t = token(tokenOverride);
+        if (!t) return { ok: false, noAuth: true, error: 'Inicia sesión para sincronizar con AsyncVault.' };
+        headers.Authorization = 'Bearer ' + t;
+      }
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      let res;
+      try {
+        res = await doFetch(base + path, {
+          method,
+          headers,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+      } catch (err) {
+        if (timer) clearTimeout(timer);
+        return { ok: false, offline: true, error: 'No se pudo conectar con el servidor de AsyncVault. Revisa tu conexión o la URL.' };
+      }
+      if (timer) clearTimeout(timer);
+      let data = null;
+      try { data = await res.json(); } catch { data = null; }
+      if (res.ok) return { ok: true, data: data && data.data !== undefined ? data.data : data, status: res.status };
+      const message = (data && (data.message || (data.errors && Object.values(data.errors)[0] && Object.values(data.errors)[0][0]))) || `Error ${res.status}`;
+      return { ok: false, status: res.status, error: message, errors: data && data.errors, body: data };
+    }
+
+    return {
+      isConfigured: async () => isValidBase(await rawBase()),
+      health: () => request('GET', '/api/vault/health', { auth: false, timeoutMs: 6000 }),
+      register: ({ name, email, password }) => request('POST', '/api/vault/auth/register', { auth: false, body: { name: name || '', email: email || '', password: password || '', device_name: deviceName() } }),
+      verifyRegister: ({ email, code }) => request('POST', '/api/vault/auth/register/verify', { auth: false, body: { email: email || '', code: String(code || '').trim() } }),
+      login: ({ email, password }) => request('POST', '/api/vault/auth/login', { auth: false, body: { email: email || '', password: password || '', device_name: deviceName() } }),
+      verifyLogin: ({ email, code }) => request('POST', '/api/vault/auth/login/verify', { auth: false, body: { email: email || '', code: String(code || '').trim() } }),
+      recover: ({ email }) => request('POST', '/api/vault/auth/recover', { auth: false, body: { email: email || '' } }),
+      changePassword: ({ currentPassword, newPassword }) => request('POST', '/api/vault/auth/password', { body: { current_password: currentPassword || '', new_password: newPassword || '' } }),
+      logout: (tokenOverride) => request('POST', '/api/vault/auth/logout', { token: tokenOverride || '' }),
+      me: () => request('GET', '/api/vault/auth/me'),
+      getVault: () => request('GET', '/api/vault/vault', { timeoutMs: 8000 }),
+      putVault: (payload) => request('PUT', '/api/vault/vault', { body: payload, timeoutMs: 30000 }),
+      patchVault: (payload) => request('PATCH', '/api/vault/vault', { body: payload, timeoutMs: 15000 }),
+      putSettings: (settings) => request('PATCH', '/api/vault/vault/settings', { body: { settings: settings || {} } }),
+      deleteVault: () => request('DELETE', '/api/vault/vault'),
+    };
+  }
+
+  /**
+   * Entorno de nube para lib/vault.js: envuelve el cliente con la sesión
+   * guardada en `chrome.storage.local` (`vpCloud`: { token, user, baseUrl? }).
+   * La URL se resuelve en `vpSettings.cloudUrl` (ajustes) o `DEFAULT_CLOUD_URL`.
+   */
+  function createCloudEnv({ storage, fetch, defaultBase = '', getDeviceName = null }) {
+    let cached = null; // { token, user }
+    let lastStatus = 'unknown'; // unknown | online | offline | noauth | unconfigured
+    const deviceLabel = () => {
+      try {
+        const name = getDeviceName ? getDeviceName() : '';
+        if (name && String(name).trim()) return String(name).trim().slice(0, 255);
+      } catch { /* opcional */ }
+      return 'AsyncVault (Chrome)';
+    };
+
+    async function readSession() {
+      if (cached) return cached;
+      const { vpCloud } = await storage.getLocal('vpCloud');
+      cached = vpCloud && vpCloud.token ? vpCloud : null;
+      return cached;
+    }
+    async function writeSession(session) {
+      cached = session || null;
+      if (session) await storage.setLocal({ vpCloud: session });
+      else await storage.removeLocal(['vpCloud']);
+    }
+    async function getBase() {
+      const { settings } = await storage.getLocal('settings');
+      const fromSettings = settings && settings.cloudUrl ? settings.cloudUrl : '';
+      return normalizeBase(fromSettings || defaultBase);
+    }
+
+    const client = createCloudClient({
+      fetch,
+      getBase,
+      getToken: () => (cached && cached.token) || '',
+      getDeviceName: deviceLabel,
+    });
+    const rawClient = client;
+    const note = (r) => {
+      if (r.ok) lastStatus = 'online';
+      else if (r.status === 401) lastStatus = 'noauth';
+      else if (r.offline) lastStatus = r.error && /Configura la URL/.test(r.error) ? 'unconfigured' : 'offline';
+      else lastStatus = 'online';
+      return r;
+    };
+
+    const pendingVerification = (r, fallbackEmail) => ({
+      ok: true,
+      verificationRequired: true,
+      email: (r.data && r.data.email) || fallbackEmail || '',
+      expiresIn: (r.data && r.data.expires_in) || 900,
+      devCode: (r.data && r.data.dev_code) || '',
+    });
+    async function register({ name, email, password }) {
+      await readSession();
+      const r = note(await rawClient.register({ name, email, password }));
+      if (!r.ok) return r;
+      if (r.data && r.data.verification_required) return pendingVerification(r, email);
+      await writeSession({ token: r.data.token, expiresAt: r.data.token_expires_at || null, user: r.data.user || null });
+      return { ok: true, user: r.data.user || null };
+    }
+    async function verifyRegister({ email, code }) {
+      await readSession();
+      const r = note(await rawClient.verifyRegister({ email, code }));
+      if (!r.ok) return r;
+      await writeSession({ token: r.data.token, expiresAt: r.data.token_expires_at || null, user: r.data.user || null });
+      return { ok: true, user: r.data.user || null };
+    }
+    async function login({ email, password }) {
+      await readSession();
+      const r = note(await rawClient.login({ email, password }));
+      if (!r.ok) return r;
+      if (r.data && r.data.verification_required) return pendingVerification(r, email);
+      await writeSession({ token: r.data.token, expiresAt: r.data.token_expires_at || null, user: r.data.user || null });
+      return { ok: true, user: r.data.user || null };
+    }
+    async function verifyLogin({ email, code }) {
+      await readSession();
+      const r = note(await rawClient.verifyLogin({ email, code }));
+      if (!r.ok) return r;
+      await writeSession({ token: r.data.token, expiresAt: r.data.token_expires_at || null, user: r.data.user || null });
+      return { ok: true, user: r.data.user || null };
+    }
+    async function recover({ email }) {
+      const r = await rawClient.recover({ email });
+      note(r);
+      if (!r.ok) return r;
+      return {
+        ok: true,
+        message: (r.data && r.data.message) || 'Si el correo tiene una cuenta, enviamos una clave provisoria.',
+        devPassword: (r.data && r.data.dev_password) || '',
+      };
+    }
+    async function changePassword({ currentPassword, newPassword }) {
+      await readSession();
+      const r = note(await rawClient.changePassword({ currentPassword, newPassword }));
+      if (!r.ok) return r;
+      const user = (r.data && r.data.user) || null;
+      if (cached && user) await writeSession(Object.assign({}, cached, { user }));
+      return { ok: true, user };
+    }
+    async function logout() {
+      await readSession();
+      const hadToken = !!(cached && cached.token);
+      // El token vigente viaja en la sesión: lo pasamos explícitamente porque
+      // `getToken` del cliente lee `cached`, que se vacía después.
+      const token = cached && cached.token;
+      if (hadToken) {
+        try { await rawClient.logout(token); } catch { /* sin red igual cerramos local */ }
+      }
+      await writeSession(null);
+      return { ok: true };
+    }
+    async function account() {
+      const s = await readSession();
+      if (!s) return { ok: true, signedIn: false, configured: await rawClient.isConfigured() };
+      return { ok: true, signedIn: true, configured: await rawClient.isConfigured(), user: s.user || null, expiresAt: s.expiresAt || null };
+    }
+    async function getVault() {
+      await readSession();
+      const r = await rawClient.getVault();
+      note(r);
+      if (r.ok) return { ok: true, vault: r.data.vault || null, settings: r.data.settings || {}, user: r.data.user || null };
+      return r;
+    }
+    async function putVault(payload) {
+      await readSession();
+      return note(await rawClient.putVault(payload));
+    }
+    async function patchVault(payload) {
+      await readSession();
+      return note(await rawClient.patchVault(payload));
+    }
+    async function putSettings(settings) {
+      await readSession();
+      return note(await rawClient.putSettings(settings));
+    }
+    async function deleteVault() {
+      await readSession();
+      return note(await rawClient.deleteVault());
+    }
+    async function me() {
+      await readSession();
+      const r = note(await rawClient.me());
+      if (r.ok && cached) { await writeSession(Object.assign({}, cached, { user: r.data || cached.user })); }
+      return r;
+    }
+    async function health() {
+      const r = await rawClient.health();
+      return r;
+    }
+
+    return {
+      isConfigured: () => rawClient.isConfigured(),
+      getBase: async () => normalizeBase(await getBase()),
+      register, verifyRegister, login, verifyLogin, recover, changePassword, logout, account, getVault, putVault, patchVault, putSettings, deleteVault, me, health,
+      status: () => lastStatus,
+      session: () => cached,
+      get deviceName() { return deviceLabel(); },
+    };
+  }
+
+  const exported = { normalizeBase, isValidBase, createCloudClient, createCloudEnv };
+  // Chrome puede definir `module` sin `exports`: solo exportamos CommonJS de verdad.
+  if (typeof module !== 'undefined' && module && module.exports) { module.exports = exported; return; }
+  const target = typeof window !== 'undefined' ? window : globalThis;
+  target.VP = target.VP || {};
+  target.VP.cloud = exported;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+/* ---- background.core.js ---- */
+/* AsyncVault · service worker (extensión de contraseñas de Asyncode)
+ * - Guarda la bóveda cifrada en chrome.storage.local y la sincroniza con la
+ *   API de sincronización (orquestada por Asyncode Hub, con su propia base de datos):
+ *   el servidor solo recibe el blob cifrado (AES-256-GCM).
+ * - Mantiene la clave derivada solo en memoria mientras hay sesión abierta.
+ * - La sesión sobrevive a la suspensión del service worker guardando la clave
+ *   en chrome.storage.session (en memoria del navegador, nunca en disco) y se
+ *   borra al bloquear, al caducar por inactividad o al cerrar el navegador.
+ *   Si el usuario activa «Mantener sesión», la clave de sesión se conserva en
+ *   chrome.storage.local de este dispositivo y no caduca por inactividad ni al
+ *   reiniciar el navegador (se borra al bloquear, desactivar la opción o borrar
+ *   la bóveda).
+ * - Toda la lógica de la bóveda está en lib/vault.js (probada en Node).
+ */
+const VP = globalThis.VP;
+const VPCrypto = globalThis.VPCrypto;
+const DEFAULT_CLOUD_URL = (typeof __VP_DEFAULT_CLOUD_URL__ !== 'undefined' && __VP_DEFAULT_CLOUD_URL__) || 'https://hub.asyncode.cl';
+
+const localStore = {
+  getLocal: async (keys) => chrome.storage.local.get(keys),
+  setLocal: async (values) => chrome.storage.local.set(values),
+  removeLocal: async (keys) => chrome.storage.local.remove(keys),
+  getSession: async () => { try { return (await chrome.storage.session.get('vpSession')).vpSession || null; } catch { return null; } },
+  setSession: async (data) => { try { await chrome.storage.session.set({ vpSession: data }); } catch { /* storage.session no disponible */ } },
+  clearSession: async () => { try { await chrome.storage.session.remove('vpSession'); } catch { /* opcional */ } },
+};
+
+function deviceLabel() {
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : 'Navegador';
+  const os = /Windows/.test(ua) ? 'Windows' : /Mac OS X|Macintosh/.test(ua) ? 'macOS' : /Android/.test(ua) ? 'Android' : /Linux/.test(ua) ? 'Linux' : '';
+  return `AsyncVault (${browser}${os ? ' · ' + os : ''})`;
+}
+
+const cloud = VP.cloud.createCloudEnv({
+  storage: localStore,
+  fetch: (...args) => fetch(...args),
+  defaultBase: DEFAULT_CLOUD_URL,
+  getDeviceName: deviceLabel,
+});
+
+const actions = VP.createVaultActions({
+  storage: localStore,
+  cloud,
+  setAlarm: async (name, when) => { try { await chrome.alarms.create(name, { when }); } catch { /* sin alarma */ } },
+  clearAlarm: async (name) => { try { await chrome.alarms.clear(name); } catch { /* opcional */ } },
+  randomId: () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + VPCrypto.hex(VPCrypto.randomBytes(8))),
+});
+
+const broadcast = (message) => { try { chrome.runtime.sendMessage(message).catch(() => {}); } catch { /* sin receptores */ } };
+
+/** Avisa a los content scripts de todas las pestañas (p. ej. para cerrar la tarjeta al bloquear). */
+async function notifyTabs(message) {
+  try {
+    const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    await Promise.all(tabs.map((t) => (t.id ? chrome.tabs.sendMessage(t.id, message, { frameId: 0 }).catch(() => {}) : null)));
+  } catch { /* sin pestañas */ }
+}
+
+const isHttp = (t) => !!(t && /^https?:/i.test(t.url || ''));
+
+/* ------------------------------------------------------------------ */
+/* Puentes con Chrome                                                  */
+/* ------------------------------------------------------------------ */
+
+/* El panel vive en su propia pestaña, así que cuando está en primer plano la
+ * pestaña "activa" es la extensión. Recordamos la última pestaña web que el
+ * usuario tuvo delante para poder rellenar en ella y mostrar su sitio. */
+let lastHttpTabId = null;
+
+async function resolveActiveTab() {
+  let active = null;
+  try { [active] = await chrome.tabs.query({ active: true, currentWindow: true }); } catch { /* sin ventana */ }
+  if (isHttp(active)) { lastHttpTabId = active.id; return active; }
+  // La pestaña activa es la extensión (o una página chrome://): buscamos la última web.
+  try {
+    if (lastHttpTabId) {
+      const t = await chrome.tabs.get(lastHttpTabId);
+      if (isHttp(t)) return t;
+    }
+  } catch { lastHttpTabId = null; }
+  try {
+    const all = (await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] })).filter(isHttp);
+    if (!all.length) return null;
+    all.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+    lastHttpTabId = all[0].id;
+    return all[0];
+  } catch { return null; }
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => { if (tabId === lastHttpTabId) lastHttpTabId = null; });
+chrome.tabs.onReplaced.addListener((_added, removed) => { if (removed === lastHttpTabId) lastHttpTabId = null; });
+
+/** Rellena en la última pestaña web activa la credencial indicada. */
+async function fillInActiveTab({ id, tabId } = {}) {
+  const v = await actions.reveal({ id });
+  if (!v.ok) return v;
+  let tab = null;
+  if (tabId) { try { tab = await chrome.tabs.get(tabId); } catch { tab = null; } }
+  if (!isHttp(tab)) tab = await resolveActiveTab();
+  if (!isHttp(tab) || !tab.id) {
+    return { ok: false, error: 'Abre la web donde quieras iniciar sesión y vuelve a intentarlo.' };
+  }
+  let res;
+  try {
+    res = await chrome.tabs.sendMessage(tab.id, { type: 'vp:fill-site', username: v.username, password: v.password }, { frameId: 0 });
+  } catch {
+    return { ok: false, error: 'Recarga la página para que AsyncVault pueda rellenar el formulario.' };
+  }
+  if (!res || !res.ok) return { ok: false, error: (res && res.error) || 'No encuentro un formulario de acceso en esta página.' };
+  await actions.touchUse({ id, kind: 'use' });
+  broadcast({ type: 'vp:filled', id, tabId: tab.id });
+  return { ok: true, tabId: tab.id };
+}
+
+/** Abre el panel de la bóveda (o enfoca el ya abierto) con la sección/entrada pedida. */
+async function openPanel({ editId, view } = {}) {
+  let hash = '';
+  if (editId) hash = '#entry=' + encodeURIComponent(editId);
+  else if (view) hash = '#' + encodeURIComponent(view);
+  // Sin hash: el panel toma el sitio de la última pestaña web activa (lastAccessed).
+  // Si pusiéramos #site=... aquí, el hash apuntaría a la pestaña *del propio panel*
+  // cuando el usuario pulsa el icono estando en el panel.
+  const url = chrome.runtime.getURL('panel.html') + hash;
+  const existing = (await chrome.tabs.query({ url: chrome.runtime.getURL('panel.html') + '*' }))[0];
+  if (existing && existing.id) {
+    await chrome.tabs.update(existing.id, { url, active: true });
+    try { await chrome.windows.update(existing.windowId, { focused: true }); } catch { /* opcional */ }
+  } else {
+    await chrome.tabs.create({ url });
+  }
+  return { ok: true };
+}
+
+async function activeTabInfo() {
+  const tab = await resolveActiveTab();
+  return { ok: true, tab: tab ? { id: tab.id, url: tab.url || '', title: tab.title || '' } : null };
+}
+
+/** Última pestaña web activa (si existe) + todas las pestañas web abiertas con sus hosts. */
+async function favTabs() {
+  const active = await resolveActiveTab();
+  const all = (await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] })).filter(isHttp);
+  const tabs = all.map((t) => ({ id: t.id, title: t.title || '', url: t.url, host: VP.hostnameOf(t.url) }));
+  return { ok: true, tab: isHttp(active) ? { id: active.id, title: active.title || '', url: active.url, host: VP.hostnameOf(active.url) } : null, tabs };
+}
+
+/** Lee las contraseñas que Chrome tiene guardadas para la importación inicial. */
+async function importFromChrome() {
+  if (!chrome.passwords || !chrome.passwords.list) return { ok: false, error: 'Este navegador no expone las contraseñas guardadas.' };
+  let logins;
+  try { logins = await chrome.passwords.list(); } catch { return { ok: false, error: 'No se pudo leer el gestor de contraseñas del navegador.' }; }
+  const entries = (logins || []).map((l) => ({ host: VP.hostnameOf(l.url || '') || 'localhost', url: l.url || '', username: l.username || '', password: l.password || '' }));
+  return actions.importExternal(entries);
+}
+
+/* ------------------------------------------------------------------ */
+/* Candidatos a guardar (login/registro) entre navegaciones             */
+/* ------------------------------------------------------------------ */
+/* Se guardan SOLO en chrome.storage.session (memoria del navegador, nunca
+ * en disco ni en el servidor) y se borran al guardar, descartar o caducar. */
+const pendingFallback = new Map();
+const PENDING_TTL_MS = 2 * 60 * 1000;
+const pendingKey = (tabId) => 'vpPendingSave:' + tabId;
+
+function cleanPending(m) {
+  const str = (v, n) => String(v == null ? '' : v).slice(0, n);
+  const fav = typeof m.favicon === 'string' && /^data:image\/(png|jpeg|jpg|webp|gif|x-icon|vnd\.microsoft\.icon|svg\+xml)[;,]/i.test(m.favicon) && m.favicon.length < 60000 ? m.favicon : '';
+  return {
+    host: str(m.host, 255),
+    url: str(m.url, 500),
+    pageUrl: str(m.pageUrl, 1000),
+    title: str(m.title, 120),
+    username: str(m.username, 200),
+    password: str(m.password, 1024),
+    favicon: fav,
+    intent: !!m.intent,
+    ts: Date.now(),
+  };
+}
+
+async function stagePendingSave(m, sender) {
+  const tabId = sender && sender.tab && sender.tab.id;
+  if (!tabId) return { ok: false };
+  const entry = cleanPending(m || {});
+  if (!entry.host || !entry.password) return { ok: false };
+  try { await chrome.storage.session.set({ [pendingKey(tabId)]: entry }); }
+  catch { pendingFallback.set(tabId, entry); }
+  return { ok: true };
+}
+
+async function peekPendingSave(_m, sender) {
+  const tabId = sender && sender.tab && sender.tab.id;
+  if (!tabId) return { ok: true, pending: null };
+  let entry = pendingFallback.get(tabId) || null;
+  try {
+    const k = pendingKey(tabId);
+    const got = await chrome.storage.session.get(k);
+    if (got && got[k]) entry = got[k];
+  } catch { /* sin storage.session */ }
+  if (!entry) return { ok: true, pending: null };
+  if (Date.now() - (Number(entry.ts) || 0) > PENDING_TTL_MS) {
+    await clearPendingSave(_m, sender);
+    return { ok: true, pending: null };
+  }
+  return { ok: true, pending: entry };
+}
+
+async function clearPendingSave(_m, sender) {
+  const tabId = sender && sender.tab && sender.tab.id;
+  if (!tabId) return { ok: true };
+  pendingFallback.delete(tabId);
+  try { await chrome.storage.session.remove(pendingKey(tabId)); } catch { /* opcional */ }
+  return { ok: true };
+}
+
+const handlers = {
+  'vp:status': async () => { const st = await actions.status(); if (!st.lockedNow) await actions.touchActivity(); return st; },
+  'vp:setup': (m) => actions.setup(m),
+  'vp:unlock': (m) => actions.unlock(m.passphrase),
+  'vp:lock': async (m) => {
+    const r = await actions.lock(m && m.reason);
+    notifyTabs({ type: 'vp:lock-ui' });
+    broadcast({ type: 'vp:locked', reason: (m && m.reason) || 'manual' });
+    return r;
+  },
+  'vp:activity': async () => { await actions.touchActivity(); return { ok: true }; },
+  'vp:list': (m) => actions.list({ query: m.query, category: m.category, folder: m.folder, type: m.entryType }),
+  'vp:detail': (m) => actions.detail(m),
+  'vp:find': (m) => actions.findForHost(m),
+  'vp:known-emails': () => actions.knownEmails(),
+  'vp:saved-credentials': () => actions.savedCredentials(),
+  'vp:reveal': (m) => actions.reveal(m),
+  'vp:save-entry': (m) => actions.saveEntry(m.payload),
+  'vp:save': async (m, sender) => {
+    const r = await actions.saveEntry(m.payload);
+    if (r && r.ok) await clearPendingSave(null, sender);
+    return r;
+  },
+  'vp:check-save': (m) => actions.checkSave(m),
+  'vp:stage-save': stagePendingSave,
+  'vp:peek-pending-save': peekPendingSave,
+  'vp:clear-pending-save': clearPendingSave,
+  'vp:delete': (m) => actions.deleteEntry(m),
+  'vp:trash-list': () => actions.listTrash(),
+  'vp:restore': (m) => actions.restoreEntry(m),
+  'vp:delete-forever': (m) => actions.deleteForever(m),
+  'vp:empty-trash': () => actions.emptyTrash(),
+  'vp:purge-trash': () => actions.purgeTrash(),
+  'vp:folders': () => actions.listFolders(),
+  'vp:save-folder': (m) => actions.createFolder(m),
+  'vp:rename-folder': (m) => actions.renameFolder(m),
+  'vp:delete-folder': (m) => actions.deleteFolder(m),
+  'vp:update-meta': (m) => actions.updateMeta(m),
+  'vp:mark-copied': (m) => actions.touchUse({ id: m.id, kind: 'copy' }),
+  'vp:used': (m) => actions.touchUse({ id: m.id, kind: 'use' }),
+  'vp:fill': fillInActiveTab,
+  'vp:open-panel': openPanel,
+  'vp:open': () => openPanel(),
+  'vp:settings': () => actions.getSettings(),
+  'vp:save-settings': (m) => actions.saveSettings(m.patch),
+  'vp:export': () => actions.exportData(),
+  'vp:import': (m) => actions.importItems(m),
+  'vp:import-external': (m) => actions.importExternal(m.entries),
+  'vp:import-chrome': importFromChrome,
+  'vp:clear': () => actions.clearVault(),
+  'vp:recovery-hint': () => actions.recoveryHint(),
+  'vp:save-hint': (m) => actions.saveHint(m),
+  'vp:meta': () => actions.meta(),
+  'vp:active-tab': activeTabInfo,
+  'vp:fav-tabs': favTabs,
+  /* ---- AsyncVault: cuenta y sincronización (base propia en el servidor) ---- */
+  'vp:cloud-account': async () => {
+    const acc = await cloud.account();
+    return {
+      ok: true, signedIn: !!acc.signedIn, configured: !!acc.configured, user: acc.user || null,
+      passwordProvisional: !!(acc.user && acc.user.password_provisional),
+      device: cloud.deviceName, base: await cloud.getBase(),
+    };
+  },
+  'vp:cloud-register': async (m) => {
+    const r = await cloud.register({ name: m.name, email: m.email, password: m.password });
+    if (!r.ok) return r;
+    if (r.verificationRequired) return { ok: true, verificationRequired: true, email: r.email, expiresIn: r.expiresIn, devCode: r.devCode };
+    broadcast({ type: 'vp:cloud' });
+    return { ok: true, user: r.user };
+  },
+  'vp:cloud-register-verify': async (m) => {
+    const r = await cloud.verifyRegister({ email: m.email, code: m.code });
+    if (!r.ok) return r;
+    broadcast({ type: 'vp:cloud' });
+    return { ok: true, user: r.user };
+  },
+  'vp:cloud-login': async (m) => {
+    const r = await cloud.login({ email: m.email, password: m.password });
+    if (!r.ok) return r;
+    if (r.verificationRequired) return { ok: true, verificationRequired: true, email: r.email, expiresIn: r.expiresIn, devCode: r.devCode };
+    broadcast({ type: 'vp:cloud' });
+    return { ok: true, user: r.user };
+  },
+  'vp:cloud-login-verify': async (m) => {
+    const r = await cloud.verifyLogin({ email: m.email, code: m.code });
+    if (!r.ok) return r;
+    broadcast({ type: 'vp:cloud' });
+    return { ok: true, user: r.user };
+  },
+  'vp:cloud-recover': async (m) => cloud.recover({ email: m.email }),
+  'vp:cloud-change-password': async (m) => {
+    const r = await cloud.changePassword({ currentPassword: m.currentPassword, newPassword: m.newPassword });
+    if (!r.ok) return r;
+    broadcast({ type: 'vp:cloud' });
+    return { ok: true, user: r.user };
+  },
+  'vp:cloud-logout': async () => {
+    const r = await cloud.logout();
+    broadcast({ type: 'vp:cloud' });
+    return r;
+  },
+  'vp:cloud-health': async () => {
+    const r = await cloud.health();
+    return r.ok ? { ok: true, status: r.data && r.data.status, database: !!(r.data && r.data.database) } : { ok: false, error: r.error || 'Sin conexión' };
+  },
+  'vp:sync': async () => {
+    const r = await actions.syncNow();
+    if (r.locked) { notifyTabs({ type: 'vp:lock-ui' }); broadcast({ type: 'vp:locked', reason: 'sincronizacion' }); }
+    broadcast({ type: 'vp:synced', ok: !!r.ok });
+    return r;
+  },
+  'vp:cloud-pull': async () => {
+    const r = await actions.pullFromCloud();
+    if (r.locked) { notifyTabs({ type: 'vp:lock-ui' }); broadcast({ type: 'vp:locked', reason: 'sincronizacion' }); }
+    broadcast({ type: 'vp:synced', ok: !!r.ok });
+    return r;
+  },
+  'vp:sync-push': async () => actions.pushNow(),
+  'vp:cloud-link': async () => {
+    const r = await actions.linkCloud();
+    if (r && r.locked) { notifyTabs({ type: 'vp:lock-ui' }); broadcast({ type: 'vp:locked', reason: 'sincronizacion' }); }
+    broadcast({ type: 'vp:cloud' });
+    return r;
+  },
+};
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg.type !== 'string' || !handlers[msg.type]) return;
+  Promise.resolve()
+    .then(() => handlers[msg.type](msg, sender))
+    .then((res) => sendResponse(res || { ok: false }))
+    .catch((err) => sendResponse({ ok: false, error: err && err.message ? err.message : 'Error interno.' }));
+  return true;
+});
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name !== actions.ALARM) return;
+  const locked = await actions.checkInactivity();
+  if (locked) { broadcast({ type: 'vp:locked', reason: 'inactividad' }); notifyTabs({ type: 'vp:lock-ui' }); }
+  else {
+    // Purga automática de la papelera (elementos con más de 30 días).
+    try {
+      const p = await actions.purgeTrash();
+      if (p && p.ok && p.purged) broadcast({ type: 'vp:synced', ok: true });
+    } catch { /* opcional */ }
+  }
+});
+
+chrome.runtime.onStartup.addListener(async () => {
+  // Si «Mantener sesión» está activo, `status` recupera la clave persistida en
+  // este dispositivo y la bóveda sigue desbloqueada tras reiniciar el navegador.
+  // Si no, al arrancar no hay sesión: `lock` limpia restos. Nunca debe borrar
+  // la bóveda durante el alta inicial (si el SW se reinicia antes de crear la
+  // sesión, no hay meta que bloquear).
+  const st = await actions.status().catch(() => null);
+  if (!st || !st.configured) return;
+  if (st.keepSignedIn && st.unlocked) return;
+  await actions.lock('reinicio');
+  broadcast({ type: 'vp:locked', reason: 'reinicio' });
+  notifyTabs({ type: 'vp:lock-ui' });
+});
+
+chrome.runtime.onInstalled.addListener(async (details) => {
+  if (details.reason !== 'install') return;
+  try {
+    const { welcomeSeen } = await chrome.storage.local.get('welcomeSeen');
+    if (!welcomeSeen) await chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') });
+  } catch { /* opcional */ }
+});
+
+// Al arrancar el navegador, si hay sesión de cuenta, traemos cambios de la nube
+// (si hay red). Esto actualiza el almacén local cifrado; si la bóveda remota
+// cambió, requiere volver a introducir la maestra.
+chrome.runtime.onStartup.addListener(() => { actions.pullFromCloud().catch(() => {}); });

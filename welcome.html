@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AsyncVault · Bienvenida</title>
+  <link rel="icon" href="icons/icon-32.png">
+  <link rel="stylesheet" href="styles/common.css">
+  <link rel="stylesheet" href="styles/shared.css">
+  <link rel="stylesheet" href="styles/panel.css">
+  <style>
+    body { min-height: 100vh; display: grid; place-items: center; padding: 28px 18px; background-color: #f6f7f9; background-image:
+      var(--bg-spots, radial-gradient(58% 52% at 98% 0%, rgba(255, 170, 80, .22) 0%, rgba(255, 170, 80, 0) 72%), radial-gradient(58% 54% at 0% 100%, rgba(79, 208, 216, .20) 0%, rgba(79, 208, 216, 0) 72%), radial-gradient(54% 50% at 0% 0%, rgba(160, 170, 190, .22) 0%, rgba(160, 170, 190, 0) 70%)),
+      linear-gradient(160deg, #f8f9fb 0%, #f6f7f9 50%, #f7f7f9 100%); background-attachment: fixed; }
+    .welcome { width: min(940px, 100%); display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); background: var(--surface);
+      border: 1px solid var(--line); border-radius: 26px; box-shadow: var(--sh-lg, 0 30px 70px -30px rgba(31, 47, 58, .35)); overflow: hidden; }
+    .welcome-art { position: relative; overflow: hidden; color: #fff; padding: 34px 32px; display: flex; flex-direction: column; gap: 18px;
+      background: radial-gradient(480px 340px at 85% 8%, rgba(255, 170, 80, .24), transparent 60%),
+        radial-gradient(460px 360px at 5% 100%, rgba(47, 181, 191, .28), transparent 60%),
+        linear-gradient(155deg, var(--slate-2) 0%, var(--slate) 55%, #141e25 100%); }
+    .welcome-art .brand-name { color: #fff; font-size: 18px; }
+    .welcome-art .brand .brand-mark { width: 28px; height: 28px; background: transparent; }
+    .welcome-art .big { margin: auto 0; }
+    .welcome-art .big h1 { font-family: var(--font-display); font-size: 30px; line-height: 1.12; letter-spacing: -.04em; font-weight: 700; }
+    .welcome-art .big p { margin-top: 12px; color: rgba(255, 255, 255, .76); font-size: 14.5px; line-height: 1.6; max-width: 330px; }
+    .welcome-art .lock-badge { width: 72px; height: 72px; border-radius: 22px; display: grid; place-items: center; margin-bottom: 20px;
+      background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .22); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .25); }
+    .welcome-art .lock-badge .brand-mark { width: 38px; height: 38px; }
+    .welcome-art .ring { position: absolute; right: -120px; top: -110px; width: 340px; height: 340px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .14);
+      box-shadow: 0 0 0 56px rgba(255, 255, 255, .035), 0 0 0 112px rgba(255, 255, 255, .02); pointer-events: none; }
+    .welcome-art .foot { position: relative; display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; font-weight: 700; color: rgba(255, 255, 255, .84); }
+    .welcome-art .foot span { display: inline-flex; align-items: center; gap: 6px; }
+    .welcome-art .foot .app-icon { color: #8fe6ec; }
+    .welcome-body { padding: 36px 36px 32px; display: flex; flex-direction: column; }
+    .welcome-body h2 { font-family: var(--font-display); font-size: 23px; font-weight: 700; letter-spacing: -.035em; }
+    .welcome-body > p.lead { color: var(--muted); font-size: 14.5px; line-height: 1.6; margin-top: 8px; }
+    .steps { margin-top: 22px; display: flex; flex-direction: column; gap: 14px; }
+    .step { display: flex; gap: 13px; align-items: flex-start; }
+    .step .n { width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; flex: none; background: var(--accent-soft); color: var(--orange-deep); font-family: var(--font-display); font-weight: 700; font-size: 13px; }
+    .step strong { display: block; font-size: 14px; letter-spacing: -.01em; }
+    .step p { color: var(--muted); font-size: 13px; line-height: 1.5; margin-top: 1px; }
+    .welcome-privacy { margin-top: 18px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); padding: 0 13px; }
+    .welcome-privacy summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; padding: 10px 0; font-size: 13px; font-weight: 800; color: var(--ink-2); }
+    .welcome-privacy summary::-webkit-details-marker { display: none; }
+    .welcome-privacy summary .app-icon { color: var(--mint-700); flex: none; }
+    .welcome-privacy-body { display: flex; flex-direction: column; gap: 7px; padding: 0 0 11px; }
+    .welcome-privacy-body p { font-size: 12.4px; line-height: 1.55; color: var(--muted); }
+    .welcome-privacy-body p strong { color: var(--ink-2); }
+    .welcome-privacy-body .dim { color: var(--faint); font-size: 11.8px; }
+    .welcome-note { margin-top: 14px; padding: 12px 14px; border-radius: var(--r-lg); background: var(--amber-50, rgba(232, 163, 31, .14)); color: var(--warn-text, #8a5600); font-size: 12.5px; line-height: 1.5; display: flex; gap: 9px; align-items: flex-start; }
+    .welcome-note .app-icon { margin-top: 1px; flex: none; }
+    .welcome-cta { margin-top: 24px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .welcome-cta .btn-primary { height: 46px; padding: 0 22px; font-size: 15px; border-radius: 13px; }
+    .welcome-cta .btn-ghost { height: 46px; }
+    @media (max-width: 760px) { .welcome { grid-template-columns: 1fr; } .welcome-art { padding: 26px 24px; } .welcome-art .big { margin: 8px 0; } .welcome-body { padding: 26px 22px; } }
+  </style>
+</head>
+<body>
+  <main class="welcome">
+    <aside class="welcome-art">
+      <div class="ring" aria-hidden="true"></div>
+      <div class="brand"><span id="mark-a"></span><span class="brand-name">AsyncVault</span></div>
+      <div class="big">
+        <div class="lock-badge" aria-hidden="true"><span id="mark-b"></span></div>
+        <h1>Tus contraseñas y tarjetas, bajo llave. Solo tú tienes la llave.</h1>
+        <p>Todo se cifra en tu equipo con tu contraseña maestra antes de guardarse. Ni el servidor ni el desarrollador pueden leer tus claves, tarjetas o notas: solo tú.</p>
+      </div>
+      <div class="foot">
+        <span><i data-ic="lockKeyhole" data-size="action"></i> AES-256-GCM</span>
+        <span><i data-ic="fingerprint" data-size="action"></i> PBKDF2 · 310 000</span>
+        <span><i data-ic="shieldCheck" data-size="action"></i> Solo tú puedes leerla</span>
+        <span><i data-ic="eyeOff" data-size="action"></i> Sin rastreo</span>
+      </div>
+    </aside>
+    <section class="welcome-body">
+      <h2>Bienvenido a AsyncVault</h2>
+      <p class="lead">Ya está instalado. En menos de un minuto tendrás tu bóveda lista para guardar y rellenar contraseñas.</p>
+      <div class="steps">
+        <div class="step"><span class="n">1</span><div><strong>Crea tu contraseña maestra</strong><p>Es la única que tendrás que recordar. Con ella se cifra todo lo demás.</p></div></div>
+        <div class="step"><span class="n">2</span><div><strong>Guarda tus credenciales</strong><p>Añádelas a mano, genera nuevas con un clic o deja que AsyncVault te ofrezca guardarlas cuando inicies sesión.</p></div></div>
+        <div class="step"><span class="n">3</span><div><strong>Inicia sesión sin escribir</strong><p>Al pulsar en el campo de usuario o contraseña de una web verás qué contraseña tienes guardada para ese sitio y podrás rellenarla.</p></div></div>
+      </div>
+      <details class="welcome-privacy">
+        <summary><i data-ic="shieldCheck" data-size="action"></i> ¿Quién puede ver mis contraseñas y tarjetas?</summary>
+        <div class="welcome-privacy-body">
+          <p><strong>Solo tú.</strong> Todo se cifra con AES-256-GCM en este dispositivo usando tu contraseña maestra. La contraseña maestra no se guarda ni se envía al servidor, y no hay analítica, anuncios ni rastreadores de terceros.</p>
+          <p>Si decides sincronizar, el servidor solo recibe un bloque cifrado ilegible. Ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</p>
+          <p class="dim">Límites honestos: si olvidas la contraseña maestra no hay recuperación; la pista se guarda sin cifrar; una copia JSON exportada va en claro; y un dispositivo desbloqueado o infectado puede exponer lo que muestre.</p>
+        </div>
+      </details>
+      <div class="welcome-note"><i data-ic="triangleAlert" data-size="action"></i><span><strong>Importante:</strong> si olvidas la contraseña maestra no hay forma de recuperar la bóveda. Anota una pista o guarda una copia de seguridad cuando tengas datos.</span></div>
+      <div class="welcome-cta">
+        <button class="btn btn-primary" id="go" type="button">Crear mi bóveda</button>
+        <button class="btn btn-ghost" id="close" type="button">Más tarde</button>
+      </div>
+    </section>
+  </main>
+  <script src="lib/icons.js"></script>
+  <script src="welcome.js"></script>
+</body>
+</html>

@@ -1,0 +1,931 @@
+// Pruebas de la lógica de la bóveda (lib/vault.js + lib/crypto.js) con un entorno Chrome falso.
+// Ejecutar: node tests/vault.test.mjs
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '..');
+
+// WebCrypto en Node: Node >= 19 ya expone globalThis.crypto (solo lectura)
+globalThis.window = globalThis;
+if (!globalThis.crypto) Object.defineProperty(globalThis, 'crypto', { value: (await import('node:crypto')).webcrypto });
+
+for (const f of ['lib/util.js', 'lib/crypto.js', 'lib/vault.js']) {
+  vm.runInThisContext(readFileSync(path.join(root, f), 'utf8'), { filename: f });
+}
+
+function makeEnv() {
+  const local = {};
+  let session = null;
+  let alarm = null;
+  let clock = 1_700_000_000_000;
+  let id = 0;
+  const env = {
+    storage: {
+      getLocal: async (k) => (k ? { [k]: local[k] } : { ...local }),
+      setLocal: async (v) => { Object.assign(local, v); },
+      removeLocal: async (keys) => { for (const k of [].concat(keys)) delete local[k]; },
+      getSession: async () => session,
+      setSession: async (d) => { session = JSON.parse(JSON.stringify(d)); },
+      clearSession: async () => { session = null; },
+    },
+    setAlarm: async (name, when) => { alarm = { name, when }; },
+    clearAlarm: async () => { alarm = null; },
+    randomId: () => `id-${++id}`,
+    now: () => clock,
+  };
+  return {
+    env,
+    advance: (ms) => { clock += ms; },
+    dump: () => ({ local: JSON.parse(JSON.stringify(local)), session: session && JSON.parse(JSON.stringify(session)), alarm }),
+    setLocalRaw: (v) => Object.assign(local, v),
+  };
+}
+
+const MASTER = 'caballo-correcto-grapa';
+let passed = 0;
+async function test(name, fn) {
+  try { await fn(); passed++; console.log('  ✓', name); }
+  catch (e) { console.error('  ✗', name); console.error(e); process.exitCode = 1; }
+}
+
+console.log('AsyncVault · lib/vault.js');
+
+await test('scorePassword distingue débiles de fuertes', () => {
+  const s = VP.scorePassword;
+  assert.equal(s(''), 0);
+  assert.equal(s('123456'), 1);
+  assert.equal(s('password'), 1);
+  assert.equal(s('aaaaaaaa'), 1);
+  assert.equal(s('qwerty123'), 1);
+  assert.equal(s('holamundo'), 1); // 9 letras minúsculas: un solo tipo de carácter
+  assert.equal(s('holamundo-2026'), 4); // 15 chars, 2 tipos con símbolo: fuerte
+  assert.equal(s('Verde-Casa-77'), 3); // 13 chars, 2 tipos: buena
+  assert.equal(s('Tr0ub4dor&3x'), 3);
+  assert.equal(s('CaballoGrapa-Mesa-91!'), 4);
+  assert.equal(VP.scorePassword('micontraseña'), 1);
+});
+
+await test('emailSuggestions propone dominios al escribir @', () => {
+  const s = VP.emailSuggestions;
+  assert.deepEqual(s(''), []);
+  assert.deepEqual(s('@'), []);
+  assert.equal(s('ana').length, 8);
+  assert.equal(s('ana')[0], 'ana@gmail.com');
+  assert.ok(s('ana').includes('ana@outlook.com'));
+  assert.ok(s('ana@').includes('ana@gmail.com'));
+  assert.ok(s('ana@').includes('ana@outlook.com'));
+  assert.deepEqual(s('ana@g'), ['ana@gmail.com', 'ana@gmx.com']);
+  assert.deepEqual(s('ana@GMAIL.CO'), ['ana@gmail.com']);
+  assert.deepEqual(s('ana@gmail.com'), []);
+  assert.deepEqual(s('ana@dominio-propio.cl'), []);
+  assert.deepEqual(s('ana@gmail.com@x'), []);
+  assert.deepEqual(s('ana @g'), []);
+});
+
+await test('setup crea bóveda cifrada y no guarda la maestra', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  const st0 = await a.status();
+  assert.equal(st0.configured, false);
+  const r = await a.setup({ name: 'Ada', email: 'ada@example.com', passphrase: MASTER, hint: 'caballo' });
+  assert.equal(r.ok, true);
+  const d = t.dump();
+  assert.ok(d.local.meta.salt);
+  // Formato v4: un JSONB con una sección por tipo y cada campo cifrado aparte.
+  assert.equal(d.local.vault.data.version, 4);
+  for (const section of ['passwords', 'passkeys', 'notes', 'cards', 'contacts', 'documents']) {
+    assert.deepEqual(d.local.vault.data[section], {}, `sección ${section} vacía`);
+  }
+  assert.equal(d.local.vault.data.items, undefined);
+  assert.equal(d.local.vault.data.trash, undefined);
+  assert.ok(d.local.vault.data.folders && d.local.vault.data.folders.iv && d.local.vault.data.folders.data);
+  assert.equal(d.local.vault.blob, undefined);
+  const flat = JSON.stringify(d.local);
+  assert.ok(!flat.includes(MASTER), 'la maestra no debe aparecer en storage');
+  assert.ok(d.local.meta.iterations >= 300000);
+  assert.ok(d.alarm && d.alarm.name === 'vp-autolock');
+  const st1 = await a.status();
+  assert.equal(st1.unlocked, true);
+  assert.equal(st1.lockedNow, false);
+});
+
+await test('bloquear descarta la clave y exige la maestra para volver a entrar', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ title: 'Google', url: 'https://accounts.google.com/', username: 'ada@gmail.com', password: 'S3creta!vault' });
+  await a.lock('manual');
+  assert.equal((await a.status()).unlocked, false);
+  assert.equal(t.dump().session, null);
+  assert.equal((await a.list({})).locked, true);
+  assert.equal((await a.reveal({ id: 'id-1' })).locked, true);
+  const ko = await a.unlock('otra-cosa-larga');
+  assert.equal(ko.ok, false);
+  assert.equal((await a.status()).unlocked, false);
+  const ok = await a.unlock(MASTER);
+  assert.equal(ok.ok, true);
+  const list = await a.list({});
+  assert.equal(list.entries.length, 1);
+  assert.equal(list.entries[0].password, 'S3creta!vault');
+  assert.equal(list.entries[0].host, 'accounts.google.com');
+});
+
+await test('los datos de la bóveda no se guardan en claro', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ title: 'Banco', url: 'banco.es', username: 'ada', password: 'SuperSecreto-123' });
+  const flat = JSON.stringify(t.dump().local);
+  assert.ok(!flat.includes('SuperSecreto-123'));
+  assert.ok(!flat.includes('banco.es'));
+});
+
+await test('un service worker nuevo (sin memoria) recupera la sesión desde storage.session', async () => {
+  const t = makeEnv();
+  const a1 = VP.createVaultActions(t.env);
+  await a1.setup({ passphrase: MASTER });
+  await a1.saveEntry({ title: 'GitHub', url: 'github.com', username: 'ada', password: 'gh-pass-12345' });
+  // "despertar" del SW: nueva instancia sobre el mismo almacenamiento
+  const a2 = VP.createVaultActions(t.env);
+  const st = await a2.status();
+  assert.equal(st.unlocked, true);
+  const list = await a2.list({});
+  assert.equal(list.entries.length, 1);
+  assert.equal(list.entries[0].password, 'gh-pass-12345');
+});
+
+await test('una sesión con metaId de otra bóveda no desbloquea (forjada o vieja)', async () => {
+  const t = makeEnv();
+  const a1 = VP.createVaultActions(t.env);
+  await a1.setup({ passphrase: MASTER });
+  const sess = await t.env.storage.getSession();
+  assert.ok(sess && sess.keyJwk);
+  const t2 = makeEnv();
+  const a2 = VP.createVaultActions(t2.env);
+  await a2.setup({ passphrase: MASTER });
+  await t2.env.storage.setSession(Object.assign({}, sess, { metaId: 'otro-id' })); // sesión de "otra instalación"
+  const a3 = VP.createVaultActions(t2.env);
+  assert.equal((await a3.status()).unlocked, false);
+  assert.equal((await a3.list({})).locked, true);
+});
+
+await test('bloqueo automático por inactividad', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveSettings({ autoLockMin: 5 });
+  t.advance(4 * 60 * 1000);
+  assert.equal((await a.status()).unlocked, true);
+  t.advance(2 * 60 * 1000);
+  const st = await a.status();
+  assert.equal(st.unlocked, false);
+  assert.equal(st.lockedNow, true);
+  assert.equal(t.dump().session, null);
+});
+await test('la actividad reinicia el contador de inactividad', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveSettings({ autoLockMin: 2 });
+  for (let i = 0; i < 5; i++) { t.advance(90 * 1000); await a.touchActivity(); }
+  assert.equal((await a.status()).unlocked, true);
+  t.advance(3 * 60 * 1000);
+  assert.equal((await a.status()).unlocked, false);
+});
+
+await test('«mantener sesión» desactiva el bloqueo por inactividad durante más de un día', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ title: 'GitHub', url: 'github.com', username: 'ada', password: 'gh-pass-12345' });
+  const s = await a.saveSettings({ keepSignedIn: true });
+  assert.equal(s.settings.keepSignedIn, true);
+  assert.equal(t.dump().alarm, null, 'no debe quedar alarma de auto-bloqueo');
+  t.advance(25 * 60 * 60 * 1000); // más de un día sin actividad
+  const st = await a.status();
+  assert.equal(st.unlocked, true);
+  assert.equal(st.keepSignedIn, true);
+  assert.equal(st.lockedNow, false);
+  assert.equal(await a.checkInactivity(), false);
+  const list = await a.list({});
+  assert.equal(list.entries.length, 1);
+  assert.equal(list.entries[0].password, 'gh-pass-12345');
+});
+
+await test('«mantener sesión» sobrevive a un service worker nuevo y al reinicio del navegador', async () => {
+  const t = makeEnv();
+  const a1 = VP.createVaultActions(t.env);
+  await a1.setup({ passphrase: MASTER });
+  await a1.saveEntry({ title: 'GitHub', url: 'github.com', username: 'ada', password: 'gh-pass-12345' });
+  // El SW se suspende (sin clave en memoria) y el usuario activa la opción: debe persistir la sesión.
+  const a2 = VP.createVaultActions(t.env);
+  await a2.saveSettings({ keepSignedIn: true });
+  assert.ok(t.dump().local.vpKeepSession && t.dump().local.vpKeepSession.keyJwk, 'sesión persistida en el dispositivo');
+  // Cerrar y reabrir el navegador vacía chrome.storage.session; la bóveda sigue desbloqueada.
+  await t.env.storage.clearSession();
+  t.advance(26 * 60 * 60 * 1000);
+  const a3 = VP.createVaultActions(t.env);
+  const st = await a3.status();
+  assert.equal(st.unlocked, true);
+  assert.equal(st.keepSignedIn, true);
+  assert.equal(st.lockedNow, false);
+  const list = await a3.list({});
+  assert.equal(list.entries.length, 1);
+  const flat = JSON.stringify(t.dump().local);
+  assert.ok(!flat.includes(MASTER), 'la maestra no se guarda');
+  assert.ok(!flat.includes('gh-pass-12345'), 'las contraseñas siguen cifradas');
+});
+
+await test('desactivar «mantener sesión» borra la sesión persistida y reactiva el auto-bloqueo', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ title: 'GitHub', url: 'github.com', username: 'ada', password: 'gh-pass-12345' });
+  await a.saveSettings({ keepSignedIn: true });
+  assert.ok(t.dump().local.vpKeepSession);
+  const r = await a.saveSettings({ keepSignedIn: false });
+  assert.equal(r.settings.keepSignedIn, false);
+  assert.equal(t.dump().local.vpKeepSession, undefined);
+  assert.ok(t.dump().alarm && t.dump().alarm.name === 'vp-autolock');
+  t.advance(16 * 60 * 1000);
+  const st = await a.status();
+  assert.equal(st.unlocked, false);
+  assert.equal(st.lockedNow, true);
+  assert.equal(t.dump().session, null);
+});
+
+await test('bloquear a mano con «mantener sesión» borra también la sesión persistida', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveSettings({ keepSignedIn: true });
+  assert.ok(t.dump().local.vpKeepSession);
+  await a.lock('manual');
+  assert.equal(t.dump().local.vpKeepSession, undefined);
+  assert.equal(t.dump().session, null);
+  const a2 = VP.createVaultActions(t.env);
+  const st = await a2.status();
+  assert.equal(st.unlocked, false);
+  assert.equal(st.keepSignedIn, true);
+  assert.equal((await a2.list({})).locked, true);
+});
+
+await test('guardar, editar, duplicados, favoritos, carpetas y borrar', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  const r1 = await a.saveEntry({ title: 'Google', url: 'https://www.google.com', username: 'ada@gmail.com', password: 'Pass-Google-1!' });
+  assert.equal(r1.created, true);
+  assert.equal(r1.entry.host, 'google.com');
+  // duplicado exacto -> no crea otra
+  const r2 = await a.saveEntry({ title: 'Google', url: 'google.com', username: 'ada@gmail.com', password: 'Pass-Google-1!' });
+  assert.equal(r2.created, false);
+  assert.equal(r2.duplicate, true);
+  assert.equal((await a.list({})).entries.length, 1);
+  // editada
+  const r3 = await a.saveEntry({ id: r1.entry.id, title: 'Google personal', url: 'google.com', username: 'ada@gmail.com', password: 'Pass-Google-2!', favorite: true, folder: 'Personal' });
+  assert.equal(r3.created, false);
+  assert.equal(r3.entry.favorite, true);
+  assert.equal(r3.entry.folder, 'Personal');
+  assert.equal((await a.detail({ id: r1.entry.id })).entry.password, 'Pass-Google-2!');
+  // filtros
+  const r5 = await a.saveEntry({ title: 'Netflix', url: 'netflix.com', username: 'ada@gmail.com', password: 'Pass-Google-2!', folder: 'Ocio' });
+  assert.equal(r5.created, true);
+  assert.equal((await a.list({ category: 'favorites' })).entries.length, 1);
+  assert.equal((await a.list({ category: 'reused' })).entries.length, 2);
+  assert.equal((await a.list({ category: 'weak' })).entries.length, 0);
+  assert.deepEqual((await a.list({})).stats.folders, ['Ocio', 'Personal']);
+  assert.equal((await a.list({ folder: 'Ocio' })).entries.length, 1);
+  assert.equal((await a.list({ query: 'netfl' })).entries.length, 1);
+  assert.equal((await a.list({ query: 'ada@gmail' })).entries.length, 2);
+  // meta
+  await a.updateMeta({ id: r1.entry.id, favorite: false });
+  assert.equal((await a.list({ category: 'favorites' })).entries.length, 0);
+  // borrar
+  assert.equal((await a.deleteEntry({ id: r5.entry.id })).ok, true);
+  assert.equal((await a.list({})).entries.length, 1);
+  assert.equal((await a.deleteEntry({ id: 'no-existe' })).ok, false);
+});
+
+await test('findForHost solo devuelve resúmenes sin contraseña del host exacto', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ title: 'Google', url: 'https://accounts.google.com/signin', username: 'ada@gmail.com', password: 'Pass-Google-1!' });
+  await a.saveEntry({ title: 'Google 2', url: 'https://accounts.google.com', username: 'otra@gmail.com', password: 'Pass-Google-2!' });
+  await a.saveEntry({ title: 'Google main', url: 'https://google.com', username: 'ada@gmail.com', password: 'Pass-Google-3!' });
+  const r = await a.findForHost({ host: 'accounts.google.com' });
+  assert.equal(r.tldrs.length, 2);
+  for (const x of r.tldrs) {
+    assert.ok(x.username);
+    assert.equal('password' in x, false, 'no debe incluir la contraseña');
+  }
+  const r2 = await a.findForHost({ host: 'www.accounts.google.com' });
+  assert.equal(r2.tldrs.length, 2);
+  assert.equal((await a.findForHost({ host: 'evil.com' })).tldrs.length, 0);
+  assert.equal((await a.findForHost({ hosts: ['google.com'] })).tldrs.length, 1);
+});
+
+await test('checkSave detecta duplicado o entrada del mismo usuario', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ host: 'github.com', username: 'ada', password: 'gh-old-pass-123' });
+  const c1 = await a.checkSave({ host: 'github.com', username: 'ada', password: 'gh-old-pass-123' });
+  assert.equal(c1.exists, true);
+  const c2 = await a.checkSave({ host: 'github.com', username: 'ada', password: 'gh-new-pass-456' });
+  assert.equal(c2.exists, false);
+  assert.ok(c2.entry && c2.entry.id);
+  assert.equal('password' in c2.entry, false);
+  const c3 = await a.checkSave({ host: 'github.com', username: 'otro', password: 'x' });
+  assert.equal(c3.exists, false);
+  assert.equal(c3.entry, null);
+});
+
+await test('exportar e importar JSON (fusionar y reemplazar, sin duplicados)', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ title: 'Uno', url: 'uno.com', username: 'u', password: 'pw-uno-1' });
+  const exp = await a.exportData();
+  assert.equal(exp.entries.length, 1);
+  const json = JSON.stringify(exp);
+  const imp = await a.importItems({ text: json });
+  assert.equal(imp.added, 0);
+  assert.equal(imp.skipped, 1);
+  const imp2 = await a.importItems({ text: JSON.stringify({ entries: [{ name: 'Dos', url: 'dos.com', user: 'x', password: 'pw-dos-2', group: 'G' }] }) });
+  assert.equal(imp2.added, 1);
+  assert.equal(imp2.total, 2);
+  const bad = await a.importItems({ text: '{no json' });
+  assert.equal(bad.ok, false);
+  const rep = await a.importItems({ text: JSON.stringify([{ title: 'Solo', url: 'solo.com', username: 's', password: 'p' }]), replace: true });
+  assert.equal(rep.total, 1);
+});
+
+await test('importExternal (contraseñas de Chrome) deduplica y agrupa en "Importadas"', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ host: 'github.com', username: 'ada', password: 'gh-1' });
+  const r = await a.importExternal([
+    { url: 'https://github.com', username: 'ada', password: 'gh-1' }, // duplicado
+    { url: 'https://www.twitter.com/login', username: '@ada', password: 'tw-2' },
+    { url: 'https://www.twitter.com/login', username: '@ada', password: 'tw-2' }, // duplicado del lote
+    { url: 'chrome://settings', username: 'x', password: 'ignorar' }, // chrome:// tiene hostname "settings": se importa con host settings
+  ]);
+  assert.equal(r.ok, true);
+  assert.equal(r.added, 2);
+  assert.equal(r.skipped, 2);
+  const list = await a.list({});
+  const hosts = list.entries.map((e) => e.host).sort();
+  assert.deepEqual(hosts, ['github.com', 'settings', 'twitter.com'].sort());
+  assert.equal(list.entries.find((e) => e.host === 'twitter.com').folder, 'Importadas');
+  assert.equal(list.entries.filter((e) => e.host === 'github.com').length, 1);
+});
+
+await test('fuerza bruta: 5 fallos seguidos -> pausa de 30 s; durante la pausa no entra ni la correcta', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.lock();
+  let res;
+  for (let i = 0; i < 4; i++) { res = await a.unlock('mala-' + i + '-xxxx'); assert.equal(res.ok, false); assert.equal(res.cooldownUntil, undefined); }
+  res = await a.unlock('mala-4-xxxx');
+  assert.ok(res.cooldownUntil > 0, 'el 5.º fallo abre la pausa');
+  const during = await a.unlock(MASTER);
+  assert.equal(during.ok, false);
+  assert.ok(during.cooldownUntil > 0);
+  // La pausa no se puede saltar pidiendo /vp:status ni llamando a unlock antes de tiempo.
+  t.advance(10 * 1000);
+  assert.equal((await a.unlock(MASTER)).ok, false);
+  t.advance(21 * 1000);
+  const after = await a.unlock(MASTER);
+  assert.equal(after.ok, true);
+  // tras entrar, un par de fallos no abren pausa
+  await a.lock();
+  await a.unlock('mala-a-xxxx'); await a.unlock('mala-b-xxxx');
+  assert.equal((await a.unlock(MASTER)).ok, true);
+});
+
+await test('clearVault borra todo y vuelve a pedir configuración', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.clearVault();
+  const st = await a.status();
+  assert.equal(st.configured, false);
+  assert.equal(t.dump().session, null);
+});
+
+await test('recoveryHint devuelve la pista sin desbloquear', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER, hint: 'mi pista' });
+  await a.lock();
+  assert.equal((await a.recoveryHint()).hint, 'mi pista');
+});
+
+await test('JSONB v4: cada campo se cifra por separado con su propio IV y AAD', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  const r = await a.saveEntry({ title: 'Banco', url: 'https://banco.cl', username: 'ada', password: 'SuperSecreto-123' });
+  const raw = t.dump().local.vault;
+  assert.equal(raw.data.version, 4);
+  assert.ok(raw.data.passwords[r.entry.id], 'la contraseña vive en la sección passwords');
+  assert.equal(raw.data.items, undefined);
+  assert.equal(raw.data.trash, undefined);
+  const fields = raw.data.passwords[r.entry.id].f;
+  assert.equal(fields.type, undefined, 'el tipo lo determina la sección, no un campo');
+  assert.equal(fields.cardBrand, undefined);
+  for (const name of ['title', 'url', 'host', 'username', 'password', 'createdAt', 'updatedAt']) {
+    assert.ok(fields[name] && fields[name].iv && fields[name].data, `campo cifrado ${name}`);
+    assert.deepEqual(Object.keys(fields[name]).sort(), ['data', 'iv']);
+  }
+  const flat = JSON.stringify(raw);
+  for (const secret of ['Banco', 'banco.cl', 'SuperSecreto-123', 'ada']) assert.ok(!flat.includes(secret), `sin texto plano: ${secret}`);
+  // Se puede descifrar cada campo con su AAD de bóveda/colección/id/campo.
+  const key = await VPCrypto.deriveKey(MASTER, t.dump().local.meta.salt, t.dump().local.meta.iterations);
+  const title = await VPCrypto.decrypt(fields.title, key, `vaultpass:vault:v1:v4:${raw.id}:passwords:${r.entry.id}:title`);
+  assert.equal(title, 'Banco');
+  const password = await VPCrypto.decrypt(fields.password, key, `vaultpass:vault:v1:v4:${raw.id}:passwords:${r.entry.id}:password`);
+  assert.equal(password, 'SuperSecreto-123');
+  // Un cifrado de un campo no sirve en otro campo (AAD distinta).
+  await assert.rejects(() => VPCrypto.decrypt(fields.title, key, `vaultpass:vault:v1:v4:${raw.id}:passwords:${r.entry.id}:password`));
+  // Tampoco sirve en otra sección (AAD con la sección).
+  await assert.rejects(() => VPCrypto.decrypt(fields.title, key, `vaultpass:vault:v1:v4:${raw.id}:notes:${r.entry.id}:title`));
+});
+
+await test('editar un solo campo conserva los cifrados de los demás y anota solo ese parche', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  const r = await a.saveEntry({ title: 'Correo', url: 'https://correo.cl', username: 'ada', password: 'Clave-Original-1' });
+  const id = r.entry.id;
+  const before = t.dump().local.vault.data.passwords[id].f;
+  // Cambiar solo favorite (más updatedAt que siempre se actualiza).
+  t.advance(1000);
+  await a.updateMeta({ id, favorite: true });
+  let raw = t.dump().local.vault;
+  let after = raw.data.passwords[id].f;
+  assert.deepEqual(after.title, before.title);
+  assert.deepEqual(after.username, before.username);
+  assert.deepEqual(after.password, before.password);
+  assert.deepEqual(after.url, before.url);
+  assert.ok(after.favorite && after.favorite.data !== before.favorite);
+  assert.notDeepEqual(after.updatedAt, before.updatedAt);
+  assert.ok(raw.pending && raw.pending.patches.length >= 1, 'hay parches parciales pendientes');
+  const paths = raw.pending.patches.map((p) => p.path.join('.'));
+  assert.ok(paths.includes(`passwords.${id}.f.favorite`), JSON.stringify(paths));
+  assert.ok(!paths.includes(`passwords.${id}.f.title`), JSON.stringify(paths));
+  assert.ok(!paths.includes(`passwords.${id}.f.password`), JSON.stringify(paths));
+  // Cambiar solo la contraseña: url/title/username conservan exactamente su cifrado.
+  const prevCipher = raw.data.passwords[id].f;
+  t.advance(1000);
+  await a.saveEntry({ id, password: 'Clave-Nueva-2' });
+  raw = t.dump().local.vault;
+  after = raw.data.passwords[id].f;
+  assert.deepEqual(after.title, prevCipher.title);
+  assert.deepEqual(after.username, prevCipher.username);
+  assert.deepEqual(after.url, prevCipher.url);
+  assert.notDeepEqual(after.password, prevCipher.password);
+  const paths2 = raw.pending.patches.slice(raw.pending.patches.length - 2).map((p) => p.path.join('.'));
+  assert.ok(paths2.includes(`passwords.${id}.f.password`), JSON.stringify(paths2));
+  assert.ok(!paths2.includes(`passwords.${id}.f.title`), JSON.stringify(paths2));
+  assert.equal((await a.detail({ id })).entry.password, 'Clave-Nueva-2');
+});
+
+await test('JSONB v4: cada tipo tiene su propia sección, sin campos derivados y con papelera por campo', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  const pw = await a.saveEntry({ type: 'password', title: 'Banco', url: 'https://banco.cl', username: 'ada', password: 'Clave-Banco-1' });
+  const note = await a.saveEntry({ type: 'note', title: 'Nota', notes: 'Texto secreto de la nota' });
+  const card = await a.saveEntry({ type: 'card', title: 'Tarjeta', cardholder: 'Ada', cardNumber: '4111111111111111', expMonth: '12', expYear: '2030' });
+  const passkey = await a.saveEntry({ type: 'passkey', title: 'Passkey', rpId: 'example.com', credentialId: 'cred-123', publicKey: 'pub' });
+  const contact = await a.saveEntry({ type: 'contact', title: 'Contacto', contactName: 'Ada', email: 'ada@example.com' });
+  const doc = await a.saveEntry({ type: 'document', title: 'Documento', fileName: 'nota.txt', fileData: 'data:text/plain;base64,' + Buffer.from('hola').toString('base64') });
+  for (const r of [pw, note, card, passkey, contact, doc]) assert.equal(r.ok, true, JSON.stringify(r));
+  const data = t.dump().local.vault.data;
+  assert.equal(data.version, 4);
+  assert.ok(data.passwords[pw.entry.id] && !data.notes[pw.entry.id] && !data.cards[pw.entry.id]);
+  assert.ok(data.notes[note.entry.id] && !data.passwords[note.entry.id]);
+  assert.ok(data.cards[card.entry.id] && !data.notes[card.entry.id]);
+  assert.ok(data.passkeys[passkey.entry.id] && !data.passwords[passkey.entry.id]);
+  assert.ok(data.contacts[contact.entry.id] && !data.passwords[contact.entry.id]);
+  assert.ok(data.documents[doc.entry.id] && !data.passwords[doc.entry.id]);
+  assert.equal(data.items, undefined);
+  assert.equal(data.trash, undefined);
+  for (const section of ['passwords', 'notes', 'cards', 'passkeys', 'contacts', 'documents']) {
+    for (const rec of Object.values(data[section])) {
+      assert.equal(rec.f.type, undefined, 'type no se guarda: lo determina la sección');
+    }
+  }
+  assert.equal(data.cards[card.entry.id].f.cardBrand, undefined, 'cardBrand es derivado');
+  assert.equal(data.documents[doc.entry.id].f.mimeType, undefined, 'mimeType es derivado');
+  assert.equal(data.documents[doc.entry.id].f.fileSize, undefined, 'fileSize es derivado');
+  // La sección define el tipo al descifrar.
+  const list = await a.list({});
+  const types = Object.fromEntries(list.entries.map((e) => [e.id, e.type]));
+  assert.equal(types[pw.entry.id], 'password');
+  assert.equal(types[note.entry.id], 'note');
+  assert.equal(types[card.entry.id], 'card');
+  assert.equal(types[passkey.entry.id], 'passkey');
+  assert.equal(types[contact.entry.id], 'contact');
+  assert.equal(types[doc.entry.id], 'document');
+  // Derivados recalculados al descifrar.
+  const detailCard = (await a.detail({ id: card.entry.id })).entry;
+  assert.equal(detailCard.cardBrand, 'Visa');
+  const detailDoc = (await a.detail({ id: doc.entry.id })).entry;
+  assert.equal(detailDoc.fileSize, 4);
+  assert.equal(detailDoc.mimeType, 'text/plain');
+  // Papelera: deletedAt cifrado dentro de la sección del tipo, no en data.trash.
+  await a.deleteEntry({ id: note.entry.id });
+  const afterDel = t.dump().local.vault.data;
+  assert.ok(afterDel.notes[note.entry.id].f.deletedAt && afterDel.notes[note.entry.id].f.deletedAt.iv);
+  assert.equal(afterDel.trash, undefined);
+  assert.ok((await a.listTrash()).entries.some((e) => e.id === note.entry.id));
+  // La AAD incluye la sección: no se puede reutilizar un cifrado en otra sección.
+  const key = await VPCrypto.deriveKey(MASTER, t.dump().local.meta.salt, t.dump().local.meta.iterations);
+  const id = t.dump().local.vault.id;
+  const cipher = afterDel.passwords[pw.entry.id].f.title;
+  await assert.rejects(() => VPCrypto.decrypt(cipher, key, `vaultpass:vault:v1:v4:${id}:notes:${pw.entry.id}:title`));
+});
+
+await test('migración: una bóveda local antigua (blob v2) se convierte a JSONB v4 al leerla', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  const d = t.dump();
+  const meta = d.local.meta;
+  const key = await VPCrypto.deriveKey(MASTER, meta.salt, meta.iterations);
+  const legacyEntry = {
+    id: 'vieja-1', type: 'password', title: 'Vieja', url: 'https://vieja.cl', host: 'vieja.cl',
+    username: 'ada', password: 'Clave-Vieja-9', createdAt: 1, updatedAt: 2, deletedAt: 0,
+  };
+  const blob = await VPCrypto.encrypt({ version: 2, items: [legacyEntry], trash: [], folders: ['Legado'] }, key, `vaultpass:vault:v1:${meta.id}`);
+  const legacyVault = { id: meta.id, salt: meta.salt, kdf: meta.kdf, iterations: meta.iterations, verifier: meta.verifier, createdAt: meta.createdAt, updatedAt: 3, count: 1, blob };
+  t.setLocalRaw({ vault: legacyVault });
+  const a2 = VP.createVaultActions(t.env);
+  const list = await a2.list({});
+  assert.equal(list.ok, true, JSON.stringify(list));
+  assert.equal(list.entries.length, 1);
+  assert.equal(list.entries[0].title, 'Vieja');
+  assert.equal((await a2.detail({ id: 'vieja-1' })).entry.password, 'Clave-Vieja-9');
+  const migrated = t.dump().local.vault;
+  assert.equal(migrated.data.version, 4);
+  assert.equal(migrated.blob, undefined);
+  assert.ok(migrated.data.passwords['vieja-1'].f.password.iv);
+  assert.equal(migrated.pendingFull, true, 'se subirá completa una vez migrada');
+  assert.equal(list.stats.folders.includes('Legado'), true);
+  assert.ok(!JSON.stringify(migrated).includes('Clave-Vieja-9'));
+});
+
+await test('saveEntry con replaceId actualiza la entrada existente (autoguardado)', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  const r1 = await a.saveEntry({ host: 'google.com', username: 'ada@gmail.com', password: 'vieja-pass-1' });
+  const r2 = await a.saveEntry({ host: 'google.com', username: 'ada@gmail.com', password: 'nueva-pass-2', replaceId: r1.entry.id });
+  assert.equal(r2.updated, true);
+  const list = await a.list({});
+  assert.equal(list.entries.length, 1);
+  assert.equal(list.entries[0].password, 'nueva-pass-2');
+});
+
+await test('knownEmails devuelve correos únicos y ordenados sin contraseñas', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ host: 'google.com', username: 'ada@gmail.com', password: 'Pass-1!' });
+  await a.saveEntry({ host: 'github.com', username: 'ADA@gmail.com', password: 'Pass-2!' });
+  await a.saveEntry({ host: 'foro.com', username: 'ada_lopez', password: 'Pass-3!' });
+  await a.saveEntry({ host: 'otro.com', username: 'luis@example.org', password: 'Pass-4!' });
+  const r = await a.knownEmails();
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.emails.map((e) => e.email).sort(), ['ada@gmail.com', 'luis@example.org']);
+  const ada = r.emails.find((e) => e.email.toLowerCase() === 'ada@gmail.com');
+  assert.equal(ada.count, 2);
+  for (const e of r.emails) assert.equal('password' in e, false, 'no debe incluir la contraseña');
+  // Con la bóveda bloqueada no filtra nada.
+  await a.lock();
+  const locked = await a.knownEmails();
+  assert.equal(locked.ok, false);
+});
+
+await test('savedCredentials lista todas las credenciales como resúmenes sin contraseña', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ host: 'google.com', username: 'ada@gmail.com', password: 'Pass-1!' });
+  await a.saveEntry({ host: 'github.com', username: 'otra@github.com', password: 'Pass-2!' });
+  const r = await a.savedCredentials();
+  assert.equal(r.ok, true);
+  assert.equal(r.entries.length, 2);
+  for (const e of r.entries) {
+    assert.ok(e.id && e.host && e.username);
+    assert.equal('password' in e, false, 'no debe incluir la contraseña');
+  }
+});
+
+await test('parsePasswordPolicy respeta longitud mínima exacta y restricciones de la página', () => {
+  // «mínimo 8» → longitud 8
+  const p8 = VP.parsePasswordPolicy({ minLength: 8 }, 'Mínimo 8 caracteres. Debe incluir mayúscula, minúscula, número y símbolo.');
+  assert.equal(p8.minLength, 8);
+  assert.equal(p8.length, 8);
+  assert.deepEqual([p8.lower, p8.upper, p8.digits, p8.symbols], [true, true, true, true]);
+  // rango y solo alfanumérico desde el texto
+  const alnum = VP.parsePasswordPolicy({}, 'Entre 8 y 20 caracteres. Solo letras y números (sin símbolos).');
+  assert.equal(alnum.length, 8);
+  assert.equal(alnum.maxLength, 20);
+  assert.equal(alnum.symbols, false);
+  // pattern con lookaheads y clase permitida: 8-20 alfanumérico con mayúscula, minúscula y número
+  const pattern = '(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])[A-Za-z0-9]{8,20}';
+  const pp = VP.parsePasswordPolicy({ minLength: 8, maxLength: 20, pattern }, 'Mínimo 8 caracteres y máximo 20. Sin símbolos.');
+  assert.equal(pp.length, 8);
+  assert.equal(pp.symbols, false);
+  assert.deepEqual([pp.lower, pp.upper, pp.digits], [true, true, true]);
+  // máximo menor que el mínimo: se acota al máximo
+  const short = VP.parsePasswordPolicy({ minLength: 12, maxLength: 10 }, '');
+  assert.equal(short.length, 10);
+});
+
+await test('generatePasswordFromPolicy cumple longitud, clases, pattern y símbolos permitidos', () => {
+  const pattern = '(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])[A-Za-z0-9]{8,20}';
+  const pol = VP.parsePasswordPolicy({ minLength: 8, maxLength: 20, pattern }, 'Mínimo 8 caracteres y máximo 20. Sin símbolos.');
+  const re = new RegExp('^(?:' + pattern + ')$');
+  for (let i = 0; i < 80; i++) {
+    const pw = VP.generatePasswordFromPolicy(pol);
+    assert.equal(pw.length, 8, 'la longitud debe ser la mínima pedida por la página');
+    assert.match(pw, /^[A-Za-z0-9]+$/);
+    assert.match(pw, /[A-Z]/);
+    assert.match(pw, /[a-z]/);
+    assert.match(pw, /[0-9]/);
+    assert.match(pw, re);
+  }
+  // Política con solo minúsculas y dígitos (pattern de longitud fija)
+  const p10 = VP.parsePasswordPolicy({ pattern: '^[a-z0-9]{10}$' }, '');
+  assert.equal(p10.length, 10);
+  for (let i = 0; i < 30; i++) {
+    const pw = VP.generatePasswordFromPolicy(p10);
+    assert.equal(pw.length, 10);
+    assert.match(pw, /^[a-z0-9]+$/);
+  }
+  // Sin símbolos permitidos
+  const noSym = VP.parsePasswordPolicy({}, 'Solo letras y números, mínimo 12');
+  assert.equal(noSym.length, 12);
+  for (let i = 0; i < 30; i++) {
+    const pw = VP.generatePasswordFromPolicy(noSym);
+    assert.equal(pw.length, 12);
+    assert.match(pw, /^[A-Za-z0-9]+$/);
+    assert.match(pw, /[a-z]/);
+    assert.match(pw, /[A-Z]/);
+    assert.match(pw, /[0-9]/);
+  }
+});
+
+
+await test('tipos de elemento: passkey, nota segura, tarjeta, contacto y documento', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  const pk = await a.saveEntry({ type: 'passkey', title: 'Passkey Google', url: 'https://accounts.google.com', username: 'ada@gmail.com', credentialId: 'cred-123', publicKey: 'pk-publica', privateKey: 'pk-privada', notes: 'Ordenador de casa' });
+  assert.equal(pk.ok, true); assert.equal(pk.entry.type, 'passkey'); assert.equal(pk.entry.rpId, 'accounts.google.com');
+  const nt = await a.saveEntry({ type: 'note', title: 'Claves recuperación', notes: 'AAAA-BBBB-CCCC', folder: 'Personal' });
+  assert.equal(nt.ok, true); assert.equal(nt.entry.type, 'note');
+  const cd = await a.saveEntry({ type: 'card', title: 'Visa banco', cardholder: 'ADA LOVELACE', cardNumber: '4111 1111 1111 1111', expMonth: '12', expYear: '2028', cvv: '123', folder: 'Banca' });
+  assert.equal(cd.ok, true); assert.equal(cd.entry.type, 'card'); assert.equal(cd.entry.cardNumber, '4111111111111111'); assert.equal(cd.entry.cardBrand, 'Visa');
+  const ct = await a.saveEntry({ type: 'contact', title: 'Juan', contactName: 'Juan Pérez', email: 'juan@example.com', phone: '+34 600 000 000', company: 'Acme' });
+  assert.equal(ct.ok, true); assert.equal(ct.entry.type, 'contact');
+  const fileData = 'data:text/plain;base64,SG9sYSBtdW5kbw==';
+  const dc = await a.saveEntry({ type: 'document', title: 'DNI', documentType: 'DNI', documentNumber: '12345678A', documentHolder: 'Ada Lovelace', fileName: 'dni.txt', fileData });
+  assert.equal(dc.ok, true); assert.equal(dc.entry.type, 'document'); assert.equal(dc.entry.hasFile, true); assert.equal(dc.entry.fileSize, 10);
+  // Validaciones
+  assert.equal((await a.saveEntry({ type: 'passkey', title: 'Sin id' })).ok, false);
+  assert.equal((await a.saveEntry({ type: 'note', title: 'Vacía', notes: '   ' })).ok, false);
+  assert.equal((await a.saveEntry({ type: 'card', cardNumber: '123' })).ok, false);
+  assert.equal((await a.saveEntry({ type: 'contact', title: 'Nada' })).ok, false);
+  assert.equal((await a.saveEntry({ type: 'document', fileName: 'x.txt', fileData: 'data:text/plain;base64,' + 'A'.repeat(2000000) })).ok, false);
+  // list y detalle
+  const list = await a.list({});
+  assert.equal(list.entries.length, 5);
+  assert.deepEqual(list.stats.byType, { password: 0, passkey: 1, note: 1, card: 1, contact: 1, document: 1 });
+  assert.equal(list.stats.total, 5);
+  assert.equal(list.health.total, 0, 'solo las contraseñas cuentan para la salud');
+  // detalle de documento trae fileData; list no
+  const det = await a.detail({ id: dc.entry.id });
+  assert.equal(det.entry.fileData, fileData);
+  assert.equal(list.entries.find((e) => e.id === dc.entry.id).fileData, undefined);
+  assert.equal(list.entries.find((e) => e.id === dc.entry.id).hasFile, true);
+  // filtro por tipo y búsqueda
+  assert.equal((await a.list({ category: 'type:card' })).entries.length, 1);
+  assert.equal((await a.list({ query: 'lovelace' })).entries.length, 2);
+  assert.equal((await a.list({ query: 'AAAA-BBBB' })).entries.length, 1);
+  // los datos siguen cifrados
+  const flat = JSON.stringify(t.dump().local);
+  assert.ok(!flat.includes('AAAA-BBBB-CCCC'));
+  assert.ok(!flat.includes('4111111111111111'));
+  assert.ok(!flat.includes('12345678A'));
+  assert.ok(!flat.includes('SG9sYSBtdW5kbw'));
+  // reveal solo funciona con contraseñas
+  assert.equal((await a.reveal({ id: nt.entry.id })).ok, false);
+});
+
+await test('las entradas antiguas sin tipo se tratan como contraseñas', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  const r = await a.saveEntry({ title: 'Antigua', url: 'https://vieja.com', username: 'u', password: 'pw-vieja-1' });
+  assert.equal(r.entry.type, 'password');
+  const list = await a.list({});
+  assert.equal(list.entries[0].type, 'password');
+  assert.equal(list.stats.byType.password, 1);
+});
+
+await test('papelera: eliminar conserva 30 días, restaurar y eliminar definitivamente', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  const r1 = await a.saveEntry({ title: 'Google', url: 'google.com', username: 'ada@gmail.com', password: 'Pass-1!' });
+  const r2 = await a.saveEntry({ title: 'Nota', type: 'note', notes: 'secreta' });
+  // eliminar -> va a la papelera, no a la lista
+  const d = await a.deleteEntry({ id: r1.entry.id });
+  assert.equal(d.ok, true); assert.equal(d.trashed, true); assert.equal(d.retentionDays, 30);
+  assert.equal((await a.list({})).entries.length, 1);
+  assert.equal((await a.list({})).stats.trash, 1);
+  assert.equal((await a.findForHost({ host: 'google.com' })).tldrs.length, 0);
+  assert.equal((await a.knownEmails()).emails.length, 0);
+  assert.equal((await a.savedCredentials()).entries.length, 0);
+  const tr = await a.listTrash();
+  assert.equal(tr.entries.length, 1);
+  assert.equal(tr.entries[0].id, r1.entry.id);
+  assert.equal(tr.entries[0].daysLeft, 30);
+  assert.equal(tr.entries[0].password, undefined, 'la papelera no expone secretos en el resumen');
+  assert.equal('password' in tr.entries[0], false);
+  // restaurar
+  const rr = await a.restoreEntry({ id: r1.entry.id });
+  assert.equal(rr.ok, true);
+  assert.equal((await a.list({})).entries.length, 2);
+  assert.equal((await a.listTrash()).entries.length, 0);
+  // eliminar definitivamente
+  await a.deleteEntry({ id: r2.entry.id });
+  const df = await a.deleteForever({ id: r2.entry.id });
+  assert.equal(df.ok, true);
+  assert.equal((await a.listTrash()).entries.length, 0);
+  // vaciar
+  await a.deleteEntry({ id: r1.entry.id });
+  const em = await a.emptyTrash();
+  assert.equal(em.removed, 1);
+  assert.equal((await a.listTrash()).entries.length, 0);
+});
+
+await test('papelera: purga automática a los 30 días (reloj)', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveSettings({ keepSignedIn: true }); // simula días sin actividad sin auto-bloqueo
+  const r1 = await a.saveEntry({ title: 'Uno', url: 'uno.com', username: 'u', password: 'pw-uno-1' });
+  const r2 = await a.saveEntry({ title: 'Dos', url: 'dos.com', username: 'u', password: 'pw-dos-2' });
+  await a.deleteEntry({ id: r1.entry.id });
+  t.advance(20 * 24 * 60 * 60 * 1000);
+  await a.deleteEntry({ id: r2.entry.id });
+  // A los 20 días sigue todo
+  let tr = await a.listTrash();
+  assert.equal(tr.entries.length, 2);
+  assert.equal(tr.entries.find((e) => e.id === r1.entry.id).daysLeft, 10);
+  // 10 días y un segundo más: r1 se purga, r2 sigue
+  t.advance(10 * 24 * 60 * 60 * 1000 + 1000);
+  tr = await a.listTrash();
+  assert.equal(tr.entries.length, 1);
+  assert.equal(tr.entries[0].id, r2.entry.id);
+  assert.equal(tr.purged, 1);
+  // y a los 30 días de r2 desaparece también
+  t.advance(30 * 24 * 60 * 60 * 1000);
+  tr = await a.listTrash();
+  assert.equal(tr.entries.length, 0);
+  const list = await a.list({});
+  assert.equal(list.stats.trash, 0);
+  assert.equal(list.stats.total, 0);
+});
+
+await test('carpetas: crear, renombrar, eliminar y mantener elementos', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  const c1 = await a.createFolder({ name: 'Trabajo' });
+  assert.equal(c1.ok, true);
+  assert.equal((await a.createFolder({ name: 'trabajo' })).ok, false, 'no duplica ignorando mayúsculas');
+  assert.equal((await a.createFolder({ name: '  ' })).ok, false);
+  await a.createFolder({ name: 'Personal' });
+  // carpeta vacía aparece en list
+  assert.deepEqual((await a.list({})).stats.folders, ['Personal', 'Trabajo']);
+  assert.equal((await a.list({ folder: 'Trabajo' })).entries.length, 0);
+  const r = await a.saveEntry({ title: 'Correo corporativo', url: 'mail.empresa.com', username: 'ada', password: 'Pass-Emp-1!', folder: 'Trabajo' });
+  const n = await a.saveEntry({ title: 'Nota trabajo', type: 'note', notes: 'reunión', folder: 'Trabajo' });
+  assert.equal((await a.list({ folder: 'Trabajo' })).entries.length, 2);
+  // dibujar carpeta en un elemento
+  await a.updateMeta({ id: n.entry.id, folder: 'Personal' });
+  assert.equal((await a.list({ folder: 'Personal' })).entries.length, 1);
+  // renombrar mueve los elementos
+  const rn = await a.renameFolder({ name: 'Trabajo', newName: 'Oficina' });
+  assert.equal(rn.ok, true); assert.equal(rn.renamed, 1);
+  assert.equal((await a.detail({ id: r.entry.id })).entry.folder, 'Oficina');
+  assert.ok((await a.list({})).stats.folders.includes('Oficina'));
+  assert.ok(!(await a.list({})).stats.folders.includes('Trabajo'));
+  assert.equal((await a.renameFolder({ name: 'Oficina', newName: 'personal' })).ok, false);
+  // eliminar carpeta no borra elementos
+  const del = await a.deleteFolder({ name: 'Oficina' });
+  assert.equal(del.ok, true); assert.equal(del.moved, 1);
+  assert.equal((await a.detail({ id: r.entry.id })).entry.folder, '');
+  assert.equal((await a.list({})).entries.length, 2);
+  assert.equal((await a.list({})).stats.folders.includes('Oficina'), false);
+  // también afecta a la papelera
+  await a.deleteEntry({ id: n.entry.id });
+  await a.deleteFolder({ name: 'Personal' });
+  assert.equal((await a.listTrash()).entries[0].folder, '');
+});
+
+await test('exportar e importar conserva tipos, carpetas y papelera', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.createFolder({ name: 'Banca' });
+  const card = await a.saveEntry({ type: 'card', title: 'Visa', cardholder: 'ADA', cardNumber: '4111111111111111', expMonth: '12', expYear: '2028', cvv: '123', folder: 'Banca' });
+  const note = await a.saveEntry({ type: 'note', title: 'Nota', notes: 'contenido cifrado', folder: 'Banca' });
+  const doc = await a.saveEntry({ type: 'document', title: 'DNI', documentNumber: 'X123', fileName: 'a.txt', fileData: 'data:text/plain;base64,SG9sYQ==' });
+  await a.deleteEntry({ id: note.entry.id });
+  const exp = await a.exportData();
+  assert.equal(exp.version, 2);
+  assert.equal(exp.entries.length, 2);
+  assert.equal(exp.trash.length, 1);
+  assert.deepEqual(exp.folders, ['Banca']);
+  assert.equal(exp.entries.find((e) => e.type === 'document').fileData, 'data:text/plain;base64,SG9sYQ==');
+  // en otro entorno con bóveda nueva: reemplazar
+  const t2 = makeEnv();
+  const b = VP.createVaultActions(t2.env);
+  await b.setup({ passphrase: MASTER });
+  const imp = await b.importItems({ text: JSON.stringify(exp), replace: true });
+  assert.equal(imp.ok, true);
+  assert.equal(imp.added, 3);
+  const list = await b.list({});
+  assert.equal(list.stats.byType.card, 1);
+  assert.equal(list.stats.byType.document, 1);
+  assert.equal(list.stats.trash, 1);
+  assert.ok(list.stats.folders.includes('Banca'));
+  const card2 = list.entries.find((e) => e.type === 'card');
+  const doc2 = list.entries.find((e) => e.type === 'document');
+  assert.equal((await b.detail({ id: card2.id })).entry.cvv, '123');
+  assert.equal((await b.detail({ id: doc2.id })).entry.fileData, 'data:text/plain;base64,SG9sYQ==');
+  // fusionar no duplica
+  const imp2 = await b.importItems({ text: JSON.stringify(exp) });
+  assert.equal(imp2.added, 0);
+});
+
+await test('el blob guarda la papelera y las carpetas cifradas y sobrevive a un SW nuevo', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.createFolder({ name: 'Secreta' });
+  const r = await a.saveEntry({ title: 'Uno', url: 'uno.com', username: 'u', password: 'pw-uno-1', folder: 'Secreta' });
+  await a.deleteEntry({ id: r.entry.id });
+  const flat = JSON.stringify(t.dump().local);
+  assert.ok(!flat.includes('Secreta'));
+  assert.ok(!flat.includes('pw-uno-1'));
+  const a2 = VP.createVaultActions(t.env);
+  const tr = await a2.listTrash();
+  assert.equal(tr.entries.length, 1);
+  assert.equal((await a2.list({})).stats.folders.includes('Secreta'), true);
+});
+
+
+await test('sello de integridad: recomputado en Node coincide con integrity.json', async () => {
+  const { createHash } = await import('node:crypto');
+  const { computeIntegrity } = await import('../scripts/build-sello.mjs');
+  const pub = JSON.parse(readFileSync(path.join(root, 'integrity.json'), 'utf8'));
+  const re = computeIntegrity(root);
+  assert.equal(re.sha256, pub.sha256, 'la huella de integrity.json debe coincidir con los archivos actuales');
+  assert.equal(re.fileCount, pub.fileCount);
+  assert.deepEqual(Object.keys(pub.files).sort(), re.files);
+  // Regla documentada: ruta + NUL + tamaño + NUL + contenido, ordenado por ruta.
+  const h = createHash('sha256');
+  for (const f of re.files.slice().sort()) {
+    const buf = readFileSync(path.join(root, f));
+    h.update(f); h.update(Buffer.from([0])); h.update(String(buf.length)); h.update(Buffer.from([0])); h.update(buf);
+  }
+  assert.equal(h.digest('hex'), pub.sha256);
+  // Los archivos del sello existen y no incluye tests/ ni scripts/ ni el propio integrity.json.
+  assert.ok(!re.files.some((f) => f.startsWith('tests/') || f.startsWith('scripts/') || f === 'integrity.json'));
+  assert.ok(!re.files.some((f) => f.startsWith('.')));
+  // La lista de archivos de privacy.js coincide con la del sello (la página recalcula lo mismo).
+  const js = readFileSync(path.join(root, 'privacy.js'), 'utf8');
+  const m = js.match(/const FILES = \[([\s\S]*?)\];/);
+  assert.ok(m, 'privacy.js debe declarar FILES');
+  const listed = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+  assert.deepEqual(listed, Object.keys(pub.files).sort());
+});
+
+console.log(`\n${passed} pruebas OK`);

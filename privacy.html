@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>AsyncVault · Transparencia y privacidad</title>
+  <meta name="description" content="Cómo protege AsyncVault tus contraseñas y tarjetas: cifrado en tu dispositivo, sello de integridad verificable y límites honestos.">
+  <link rel="icon" href="icons/icon-32.png">
+  <link rel="stylesheet" href="styles/common.css">
+  <link rel="stylesheet" href="styles/shared.css">
+  <link rel="stylesheet" href="styles/privacy.css">
+</head>
+<body class="privacy">
+  <header class="pv-top">
+    <div class="pv-wrap pv-top-in">
+      <a class="pv-brand" href="#top" aria-label="AsyncVault · inicio">
+        <img src="icons/mark.svg" alt="" width="28" height="28">
+        <span>AsyncVault</span>
+      </a>
+      <nav class="pv-nav" aria-label="Secciones">
+        <a href="#quien">Quién ve qué</a>
+        <a href="#sellos">Sellos</a>
+        <a href="#verificar">Verificar</a>
+        <a href="#limites">Límites</a>
+        <a class="pv-nav-btn" href="panel.html#security">Abrir bóveda</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="pv-hero">
+      <div class="pv-wrap pv-hero-in">
+        <span class="pv-kicker">Transparencia por diseño</span>
+        <h1>Tus claves y tarjetas son solo tuyas.</h1>
+        <p class="pv-lead">AsyncVault cifra todo en tu dispositivo <b>antes</b> de guardarlo. Tu contraseña maestra nunca se envía ni se guarda en un servidor: sin ella, tu bóveda es un bloque ilegible para cualquiera. <b>Ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</b></p>
+        <div class="pv-pills">
+          <span class="pv-pill">AES-256-GCM</span>
+          <span class="pv-pill">PBKDF2-SHA256 · 310 000 iteraciones</span>
+          <span class="pv-pill">Sin analítica ni rastreo</span>
+          <span class="pv-pill">Sin código remoto</span>
+          <span class="pv-pill">Funciona sin conexión</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="pv-wrap pv-sec" id="quien">
+      <h2>Quién puede ver cada dato</h2>
+      <p class="pv-sub">Resumen directo, sin letra pequeña.</p>
+      <div class="pv-table" role="table" aria-label="Quién puede ver cada dato">
+        <div class="pv-tr pv-th" role="row">
+          <div role="columnheader">Parte</div>
+          <div role="columnheader">Qué puede ver</div>
+          <div role="columnheader">Cuándo</div>
+        </div>
+        <div class="pv-tr" role="row">
+          <div role="cell"><strong>Tu dispositivo</strong><span>Único lugar donde se descifra</span></div>
+          <div role="cell">Tus contraseñas, tarjetas, notas, contactos, passkeys y documentos mientras la bóveda está desbloqueada. Al bloquearla, la clave sale de memoria.</div>
+          <div role="cell"><span class="pv-tag ok">Siempre</span></div>
+        </div>
+        <div class="pv-tr" role="row">
+          <div role="cell"><strong>Servidor AsyncVault</strong><span>Solo si activas la sincronización</span></div>
+          <div role="cell">Bloque cifrado <code>{ iv, data }</code>, sal, verificador, pista opcional, nombre de la bóveda, contador y fechas. Además, los datos de tu cuenta: correo, nombre y hash bcrypt de la contraseña de cuenta (distinta de la maestra). <b>Nunca</b> tus claves, tarjetas o documentos en claro.</div>
+          <div role="cell"><span class="pv-tag warn">Solo cifrado</span></div>
+        </div>
+        <div class="pv-tr" role="row">
+          <div role="cell"><strong>Desarrollador</strong><span>Quien administra el servicio</span></div>
+          <div role="cell">Como mucho, lo mismo que hay en la base de datos: un bloque cifrado y metadatos. No tiene tu contraseña maestra ni puede descifrarlo.</div>
+          <div role="cell"><span class="pv-tag warn">Solo cifrado</span></div>
+        </div>
+        <div class="pv-tr" role="row">
+          <div role="cell"><strong>Terceros</strong><span>Analítica, anuncios, rastreo</span></div>
+          <div role="cell">Nada. No hay telemetría ni peticiones a dominios de terceros: fuentes, iconos y estilos van incluidos dentro de la extensión.</div>
+          <div role="cell"><span class="pv-tag ok">Nada</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="pv-wrap pv-sec" id="como">
+      <h2>Cómo se protege</h2>
+      <p class="pv-sub">Lo que hace la extensión, en cuatro ideas.</p>
+      <div class="pv-grid">
+        <article class="pv-card">
+          <h3>Cifrado en tu equipo</h3>
+          <p>Todo se cifra con <b>AES-256-GCM</b> antes de salir de memoria. La clave se deriva de tu contraseña maestra con <b>PBKDF2-SHA256</b> (310 000 iteraciones y sal aleatoria de 16 bytes), cada guardado usa un IV nuevo y el contenido va autenticado con un AAD que incluye el identificador de la bóveda.</p>
+        </article>
+        <article class="pv-card">
+          <h3>Tu contraseña maestra nunca viaja</h3>
+          <p>No se escribe en disco ni se envía al servidor. Se pide para descifrar la bóveda. Solo si activas «Mantener sesión» la clave derivada queda en este dispositivo, y se borra al pulsar <b>Bloquear</b>, al desactivar la opción o al borrar la bóveda.</p>
+        </article>
+        <article class="pv-card">
+          <h3>El servidor solo guarda un bloque ilegible</h3>
+          <p>Si sincronizas, la API recibe únicamente el blob cifrado y metadatos mínimos. La contraseña de la cuenta (login de la API) se guarda como hash bcrypt y es distinta de la maestra. Quien administre la base de datos vería texto cifrado.</p>
+        </article>
+        <article class="pv-card">
+          <h3>Tú tienes el control</h3>
+          <p>La sincronización es opcional. Puedes bloquear la bóveda cuando quieras, ajustar el bloqueo automático, exportar una copia solo cuando lo pidas y borrar la bóveda (y su copia en el servidor) desde Ajustes. El relleno solo se envía a la pestaña activa cuando tú lo pides.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="pv-wrap pv-sec" id="sellos">
+      <h2>Sello de integridad de esta copia</h2>
+      <p class="pv-sub">Una huella verificable de los archivos que se cargan en tu navegador.</p>
+      <div class="pv-seal-card">
+        <div class="pv-seal-row">
+          <span class="pv-seal-k">Versión</span>
+          <span class="pv-seal-v" id="seal-version">—</span>
+        </div>
+        <div class="pv-seal-row">
+          <span class="pv-seal-k">Archivos</span>
+          <span class="pv-seal-v" id="seal-count">—</span>
+        </div>
+        <div class="pv-seal-row pv-seal-big">
+          <span class="pv-seal-k">Huella SHA-256</span>
+          <code class="pv-seal-hash" id="seal-hash" aria-label="Huella SHA-256 del paquete">calculando…</code>
+        </div>
+        <div class="pv-seal-actions">
+          <button class="pv-btn pv-btn-primary" type="button" id="seal-copy">Copiar huella</button>
+          <button class="pv-btn" type="button" id="seal-verify">Verificar archivos</button>
+          <button class="pv-btn" type="button" id="seal-recheck">Comprobar coherencia</button>
+          <span class="pv-seal-state" id="seal-state" role="status" aria-live="polite"></span>
+        </div>
+        <p class="pv-seal-note">La huella se calcula <b>aquí mismo</b>, en tu navegador, leyendo los archivos de la extensión instalada con la misma regla que el sello publicado en <code>integrity.json</code>: para cada archivo, en orden de ruta, <code>ruta + NUL + tamaño + contenido</code>, y después un SHA-256 del conjunto.</p>
+        <details class="pv-seal-files" id="seal-files-wrap">
+          <summary>Archivos incluidos en el sello</summary>
+          <div id="seal-files" class="pv-seal-files-list">—</div>
+        </details>
+        <div class="pv-cmp" id="seal-cmp-row">
+          <label for="seal-cmp-input" class="pv-seal-k">Comparar con otra huella (p. ej. la publicada)</label>
+          <div class="pv-cmp-row">
+            <input id="seal-cmp-input" class="pv-input" type="text" placeholder="Pega aquí una huella SHA-256…" autocomplete="off" spellcheck="false" aria-describedby="seal-cmp-out">
+            <button class="pv-btn" type="button" id="seal-compare">Comparar</button>
+          </div>
+          <div id="seal-cmp-out" class="pv-seal-state" role="status" aria-live="polite"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="pv-wrap pv-sec" id="verificar">
+      <h2>Cómo puedes comprobarlo</h2>
+      <p class="pv-sub">No hace falta confiar por fe.</p>
+      <ol class="pv-steps">
+        <li><b>Sin conexión.</b> Desconecta la red y desbloquea la bóveda: podrás ver, copiar y rellenar tus datos sin ninguna petición.</li>
+        <li><b>DevTools → Red.</b> Abre las herramientas de desarrollo mientras desbloqueas o guardas: no sale ningún dato en claro; con la sincronización activa solo viaja el bloque cifrado <code>{ iv, data }</code>.</li>
+        <li><b>Permisos acotados.</b> En <code>chrome://extensions</code> solo verás <code>storage</code>, <code>unlimitedStorage</code>, <code>tabs</code>, <code>alarms</code> y acceso al Hub configurado.</li>
+        <li><b>Código legible y sin código remoto.</b> La extensión se distribuye sin ofuscar y todos sus archivos están dentro del paquete; puedes revisarlos o recalcular el sello por tu cuenta.</li>
+        <li><b>Recalcula el sello.</b> Copia la carpeta de la extensión y ejecuta <code>node scripts/build-sello.mjs</code>: el resultado debe coincidir con la huella de esta página y con la publicada. Si alguien modificó un archivo —aunque sea un solo carácter— la huella cambia.</li>
+        <li><b>Buenas prácticas.</b> Activa el bloqueo automático y usa «Mantener sesión» solo en un equipo de confianza.</li>
+      </ol>
+      <p class="pv-code-hint">Regla del sello, en pocas líneas: <code>SHA-256( para cada archivo: ruta_relativa + 0x00 + tamaño_en_bytes + contenido )</code>, con archivos ordenados por ruta y excluyendo <code>tests/</code>, <code>scripts/</code>, <code>README.md</code> e <code>integrity.json</code>.</p>
+    </section>
+
+    <section class="pv-wrap pv-sec" id="limites">
+      <div class="pv-limits">
+        <h2>Límites honestos</h2>
+        <p class="pv-sub">Lo que AsyncVault <b>no</b> puede prometer, dicho claramente.</p>
+        <ul class="pv-list">
+          <li><b>Si olvidas la contraseña maestra no hay recuperación posible.</b> Ni el desarrollador ni nadie puede descifrar la bóveda.</li>
+          <li><b>La pista se guarda sin cifrar</b> y se muestra en la pantalla de bloqueo: no escribas en ella datos sensibles.</li>
+          <li><b>La copia JSON exportada va en claro:</b> guárdala en un lugar seguro y bórrala cuando termines.</li>
+          <li><b>Un dispositivo desbloqueado o comprometido</b> puede exponer lo que se muestra en pantalla. Bloquea la bóveda al terminar.</li>
+          <li><b>Ninguna extensión protege datos en un equipo infectado</b> ni en una versión modificada de AsyncVault. Instala siempre la versión oficial y revisa los permisos al actualizar.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="pv-foot">
+    <div class="pv-wrap pv-foot-in">
+      <div class="pv-brand"><img src="icons/mark.svg" alt="" width="26" height="26"><span>AsyncVault</span></div>
+      <span>Privacidad por diseño · sin analítica ni rastreadores · huella verificable</span>
+      <a href="#top">Volver arriba</a>
+    </div>
+  </footer>
+
+  <noscript><p class="pv-wrap pv-noscript">Activa JavaScript para calcular la huella de integridad de esta copia; el resto de la página se lee igualmente.</p></noscript>
+  <script src="privacy.js"></script>
+</body>
+</html>
