@@ -1230,15 +1230,20 @@ await step('AsyncVault: cerrar sesión borra memoria y volver a entrar restaura 
   await panel.evaluate((url) => new Promise((resolve) => chrome.storage.session.set({ settings: { autoLockMin: 15, deleteAfterCopySec: 0, keepSignedIn: false, cloudUrl: url } }, resolve)), API_URL);
   await panel.click('[data-act="gate-choose-signin"]');
   await panel.waitForSelector('#gate-cloud-email');
+  assert.equal(await panel.locator('#gate-cloud-master, #gate-master').count(), 0, 'pide solo correo y contraseña de cuenta antes de validar');
   await panel.fill('#gate-cloud-email', ACCOUNT_EMAIL);
   await panel.fill('#gate-cloud-password', ACCOUNT_PW);
-  await panel.fill('#gate-cloud-master', MASTER);
   await panel.click('#gate-form button[type=submit]');
   await panel.waitForSelector('#gate-cloud-code-input', { timeout: 10000 });
+  assert.equal(await panel.locator('#gate-master').count(), 0, 'aún no pide la maestra antes de verificar el código');
   const loginCode = await readDevCode(panel);
   assert.ok(loginCode, 'código de inicio de sesión visible en modo desarrollo');
   await panel.fill('#gate-cloud-code-input', loginCode);
-  // finishCloud usa la maestra indicada y abre la bóveda restaurada desde la API.
+  // Cuando la cuenta y el código de 6 dígitos ya están validados, recién pide la maestra.
+  await panel.waitForSelector('#gate-master', { timeout: 15000 });
+  assert.match(await panel.textContent('.gate-card h1'), /Desbloquea tu bóveda/);
+  await panel.fill('#gate-master', MASTER);
+  await panel.click('#gate-form button[type=submit]');
   await panel.waitForSelector('.shell .side', { timeout: 15000 });
   await panel.click('.nav-item[data-view="passwords"]');
   await panel.waitForSelector('.entries-card .entry-row', { timeout: 8000 });

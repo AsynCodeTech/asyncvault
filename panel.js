@@ -10,7 +10,7 @@
   const app = document.getElementById('app');
   const S = {
     screen: 'loading', // loading | gate | app
-    gate: { mode: 'lock', step: 1, busy: false, error: '', cooldownUntil: 0, hint: '', name: '', email: '', pass: '', hintInput: '', failed: 0, cloudEmail: '', cloudVerify: null },
+    gate: { mode: 'lock', step: 1, busy: false, error: '', cooldownUntil: 0, hint: '', name: '', email: '', pass: '', hintInput: '', failed: 0, cloudEmail: '', cloudVerify: null, provisional: false },
     view: 'home', // home | passwords | generator | settings | history | import | folder | trash | security
     folder: null,
     meta: null,
@@ -122,7 +122,7 @@
   function enterGate(mode, message) {
     stopCooldown();
     S.screen = 'gate';
-    S.gate = Object.assign({}, S.gate, { mode, step: 1, error: message || '', cooldownUntil: 0, pass: '', name: '', email: '', hintInput: '', busy: false, notice: '', from: '', cloudVerify: null });
+    S.gate = Object.assign({}, S.gate, { mode, step: 1, error: message || '', cooldownUntil: 0, pass: '', name: '', email: '', hintInput: '', busy: false, notice: '', from: '', cloudVerify: null, provisional: false });
     if (mode === 'setup') S.gate.step = 1;
     if (mode === 'lock') loadHint();
     render();
@@ -337,7 +337,7 @@
     let form = '';
     if (g.mode === 'choose') {
       form = `<h1>¿Ya tienes cuenta?</h1>
-        <p class="lead">Si ya usabas AsyncVault, inicia sesión con tu correo, la contraseña de tu cuenta y tu contraseña maestra para acceder a tu bóveda cifrada desde cualquier dispositivo. Si empiezas de cero, crea una cuenta nueva: te enviaremos un código de 6 dígitos al correo para verificarla.</p>
+        <p class="lead">Si ya usabas AsyncVault, inicia sesión con tu correo y la contraseña de tu cuenta. Te enviaremos un código de 6 dígitos al correo y, cuando confirmes el acceso, te pediremos tu contraseña maestra para abrir tu bóveda cifrada. Si empiezas de cero, crea una cuenta nueva: te enviaremos un código de 6 dígitos al correo para verificarla.</p>
         <div class="gate-choice">
           <button class="btn btn-primary btn-lg" type="button" data-act="gate-choose-signin">${AppIcon('cloud', { size: 'action' })} Ya tengo cuenta</button>
           <button class="btn btn-outline btn-lg" type="button" data-act="gate-choose-create">${AppIcon('plus', { size: 'action' })} Crear cuenta nueva</button>
@@ -422,15 +422,11 @@
     } else if (g.mode === 'cloud') {
       {
         form = `<h1>Inicia sesión en AsyncVault</h1>
-          <p class="lead">Accede a tu bóveda cifrada desde cualquier dispositivo. Te enviaremos un código de 6 dígitos al correo para confirmar el acceso; tu contraseña maestra se usa solo aquí para abrir la bóveda y nunca se envía al servidor.</p>
+          <p class="lead">Accede a tu bóveda cifrada desde cualquier dispositivo. Te enviaremos un código de 6 dígitos al correo para confirmar el acceso. Cuando lo verifiques, te pediremos tu contraseña maestra para abrir la bóveda; nunca se envía al servidor.</p>
           <form id="gate-form">
             <input class="input" id="gate-cloud-email" type="email" placeholder="Correo de tu cuenta" value="${esc(g.cloudEmail || '')}" autocomplete="username" autofocus>
             <div class="input-wrap">
               <input class="input" id="gate-cloud-password" type="password" placeholder="Contraseña de la cuenta (no la maestra)" autocomplete="current-password">
-              <button class="icon-btn input-reveal" type="button" data-act="gate-reveal" title="Mostrar contraseña" aria-label="Mostrar contraseña">${AppIcon('eye', { size: 'action' })}</button>
-            </div>
-            <div class="input-wrap">
-              <input class="input" id="gate-cloud-master" type="password" placeholder="Contraseña maestra de tu bóveda" autocomplete="current-password">
               <button class="icon-btn input-reveal" type="button" data-act="gate-reveal" title="Mostrar contraseña" aria-label="Mostrar contraseña">${AppIcon('eye', { size: 'action' })}</button>
             </div>
             <div class="lock-error" id="gate-error" role="alert">${g.error ? `${AppIcon('triangleAlert', { size: 'action' })}<span>${esc(g.error)}</span>` : ''}</div>
@@ -438,6 +434,18 @@
           </form>
           <button class="btn btn-ghost btn-sm" type="button" data-act="gate-forgot" style="margin-top:10px;align-self:flex-start">¿Olvidaste tu contraseña de la cuenta?</button>`;
       }
+    } else if (g.mode === 'cloud-unlock') {
+      form = `<h1>Desbloquea tu bóveda</h1>
+        <p class="lead">Tu cuenta está confirmada. Escribe tu contraseña maestra para descifrar tu bóveda en este dispositivo.</p>
+        <form id="gate-form">
+          <div class="input-wrap">
+            <input class="input" id="gate-master" type="password" autocomplete="current-password" placeholder="Contraseña maestra" autofocus>
+            <button class="icon-btn input-reveal" type="button" data-act="gate-reveal" title="Mostrar contraseña" aria-label="Mostrar contraseña">${AppIcon('eye', { size: 'action' })}</button>
+          </div>
+          <div class="lock-error" id="gate-error" role="alert">${g.error ? `${AppIcon('triangleAlert', { size: 'action' })}<span>${esc(g.error)}</span>` : ''}</div>
+          <div class="row"><button class="btn btn-ghost" type="button" data-act="gate-back">${AppIcon('arrowLeft', { size: 'action' })} Atrás</button><button class="btn btn-primary btn-lg grow" type="submit" id="gate-submit">${AppIcon('lockOpen', { size: 'action' })} Desbloquear</button></div>
+        </form>
+        <div class="lock-tip hidden" id="gate-hint">${AppIcon('info', { size: 'action' })}<span>${esc(g.hint)}</span></div>`;
     } else {
       form = `<h1>Desbloquea tu bóveda</h1>
         <p class="lead">Introduce tu contraseña maestra para ver y gestionar tus contraseñas.</p>
@@ -531,7 +539,6 @@
     });
     const resendGate = app.querySelector('[data-act="gate-cloud-resend"]');
     const finishCloud = async (email) => {
-      const master = g.pass || '';
       const pulled = await api({ type: 'vp:cloud-link' });
       await loadCloud();
       const provisional = !!(S.cloud.user && S.cloud.user.password_provisional);
@@ -547,26 +554,10 @@
         render();
         return;
       }
-      // La bóveda ya está sincronizada automáticamente; abrimos con la
-      // contraseña maestra indicada en el inicio de sesión, sin pasos extra.
-      if (master) {
-        const res = await api({ type: 'vp:unlock', passphrase: master });
-        if (res && res.ok) {
-          g.pass = '';
-          if (provisional) toast('Clave provisoria: cámbiala en Ajustes → Sincronización', 'err', 6000);
-          await enterApp();
-          return;
-        }
-        g.pass = '';
-        g.mode = 'lock';
-        g.error = (res && res.error) || 'Contraseña maestra incorrecta.';
-        g.cooldownUntil = (res && res.cooldownUntil) || 0;
-        render();
-        if (g.cooldownUntil > Date.now()) startCooldown();
-        setTimeout(() => loadHint(), 0);
-        return;
-      }
-      g.mode = 'lock'; g.error = ''; g.pass = '';
+      // La cuenta ya está validada (contraseña + código). Recién ahora pedimos
+      // la contraseña maestra para descifrar la bóveda traída de la API.
+      g.mode = 'cloud-unlock'; g.cloudEmail = email; g.provisional = provisional;
+      g.error = ''; g.pass = ''; g.cooldownUntil = 0;
       render();
       setTimeout(() => loadHint(), 0);
     };
@@ -637,6 +628,14 @@
         render(); return;
       }
       if (g.mode === 'signup') { g.mode = 'choose'; g.error = ''; render(); return; }
+      if (g.mode === 'cloud-unlock') {
+        g.busy = true;
+        api({ type: 'vp:cloud-logout' }).then(() => {
+          g.busy = false; g.mode = 'choose'; g.error = ''; g.pass = ''; g.provisional = false; g.cloudVerify = null;
+          loadCloud().then(() => render());
+        });
+        return;
+      }
       if (g.mode === 'recover') { g.mode = 'cloud'; g.error = ''; g.recoverMsg = ''; g.recoverDev = ''; g.pass = ''; render(); return; }
       if (g.mode === 'cloud') { g.mode = g.from === 'choose' ? 'choose' : 'lock'; g.error = ''; g.pass = ''; render(); return; }
       if (g.mode === 'setup' && g.step === 1) { g.mode = 'choose'; g.error = ''; render(); return; }
@@ -645,14 +644,14 @@
     });
     const cloudMode = app.querySelector('[data-act="gate-cloud-mode"]');
     if (cloudMode) cloudMode.addEventListener('click', () => { g.mode = 'cloud'; g.from = 'lock'; g.error = ''; loadCloud().then(() => render()); });
-    if (g.mode === 'lock') loadHint();
+    if (g.mode === 'lock' || g.mode === 'cloud-unlock') loadHint();
     const pass = app.querySelector('#gate-pass');
     if (g.mode === 'setup' && g.step === 2 && pass) pass.addEventListener('input', () => {
       const sc = pass.value ? scorePassword(pass.value) : 0;
       const st = app.querySelector('#gate-strength');
       if (st) { st.dataset.score = String(sc); st.querySelector('.strength-label').textContent = pass.value ? scoreLabel[sc] : 'Muy corta'; }
     });
-    if (g.mode === 'lock' && g.cooldownUntil > Date.now()) startCooldown();
+    if ((g.mode === 'lock' || g.mode === 'cloud-unlock') && g.cooldownUntil > Date.now()) startCooldown();
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (g.cloudVerify) {
@@ -712,20 +711,16 @@
         const btn = form.querySelector('button[type="submit"]');
         const emailInput = app.querySelector('#gate-cloud-email');
         const passInput = app.querySelector('#gate-cloud-password');
-        const masterInput = app.querySelector('#gate-cloud-master');
         const email = (emailInput.value || '').trim();
         const password = passInput.value || '';
-        const master = masterInput ? masterInput.value : '';
         if (!email) { setErr('Escribe el correo de tu cuenta.'); emailInput.focus(); return; }
         if (!password) { setErr('Escribe la contraseña de tu cuenta.'); passInput.focus(); return; }
-        if (!master) { setErr('Escribe tu contraseña maestra para abrir tu bóveda.'); if (masterInput) masterInput.focus(); return; }
-        g.pass = master;
+        g.cloudEmail = email;
         g.busy = true; btn.disabled = true; btn.textContent = 'Conectando…';
         const r = await api({ type: 'vp:cloud-login', email, password });
-        if (!r.ok) {
+        if (!r || !r.ok) {
           g.busy = false; btn.disabled = false; btn.innerHTML = `${AppIcon('cloud', { size: 'action' })} Entrar`;
-          g.pass = '';
-          setErr(r.error || 'No se pudo iniciar sesión.');
+          setErr((r && r.error) || 'No se pudo iniciar sesión.');
           return;
         }
         if (r.verificationRequired) {
@@ -736,6 +731,38 @@
           return;
         }
         await finishCloud(email);
+        return;
+      }
+      if (g.mode === 'cloud-unlock') {
+        const masterInput = app.querySelector('#gate-master');
+        const pw = masterInput ? masterInput.value : '';
+        if (!pw) { setErr('Escribe tu contraseña maestra.'); if (masterInput) masterInput.focus(); return; }
+        const btn = form.querySelector('button[type="submit"]');
+        g.busy = true; if (btn) { btn.disabled = true; btn.textContent = 'Descifrando…'; }
+        const res = await api({ type: 'vp:unlock', passphrase: pw });
+        g.busy = false;
+        if (res && res.ok) {
+          const provisional = g.provisional;
+          g.pass = ''; g.provisional = false;
+          if (provisional) toast('Clave provisoria: cámbiala en Ajustes → Sincronización', 'err', 6000);
+          await enterApp();
+          return;
+        }
+        if (res && res.cooldownUntil) {
+          g.cooldownUntil = res.cooldownUntil;
+          g.error = res.error || 'Demasiados intentos. Espera un momento.';
+          render();
+          startCooldown();
+          return;
+        }
+        g.error = (res && res.error) || 'Contraseña maestra incorrecta.';
+        setErr(g.error);
+        if (masterInput) {
+          masterInput.value = '';
+          masterInput.focus();
+          masterInput.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-5px)' }, { transform: 'translateX(5px)' }, { transform: 'translateX(0)' }], { duration: 220, easing: 'ease' });
+        }
+        if (btn) { btn.disabled = false; btn.innerHTML = `${AppIcon('lockOpen', { size: 'action' })} Desbloquear`; }
         return;
       }
       if (g.mode === 'setup') {
@@ -780,7 +807,7 @@
   function startCooldown() {
     stopCooldown();
     cooldownTimer = setInterval(() => {
-      if (S.screen !== 'gate' || S.gate.mode !== 'lock') { stopCooldown(); return; }
+      if (S.screen !== 'gate' || (S.gate.mode !== 'lock' && S.gate.mode !== 'cloud-unlock')) { stopCooldown(); return; }
       const left = Math.ceil((S.gate.cooldownUntil - Date.now()) / 1000);
       const btn = document.getElementById('gate-submit');
       if (left <= 0) { stopCooldown(); S.gate.cooldownUntil = 0; S.gate.error = ''; render(); return; }

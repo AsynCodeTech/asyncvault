@@ -12,7 +12,7 @@
   let setupVerify = null;
   const S = {
     screen: 'loading', // loading | setup | lock | vault | generator
-    setup: { mode: 'choose', step: 1, name: '', email: '', password: '', hint: '', error: '', notice: '', cloud: { name: '', email: '', password: '', master: '', verify: null } },
+    setup: { mode: 'choose', step: 1, name: '', email: '', password: '', hint: '', error: '', notice: '', cloud: { name: '', email: '', password: '', verify: null } },
     lock: { busy: false, error: '', cooldownUntil: 0, failed: 0, notice: '' },
     nav: 'root', // root | push | pop (router mínimo de pantallas)
     vault: {
@@ -93,7 +93,7 @@
     }
     if (!st.configured) {
       S.screen = 'setup';
-      S.setup = { mode: 'choose', step: 1, name: '', email: '', password: '', hint: '', error: '', notice: '', cloud: { name: '', email: '', password: '', master: '', verify: null } };
+      S.setup = { mode: 'choose', step: 1, name: '', email: '', password: '', hint: '', error: '', notice: '', cloud: { name: '', email: '', password: '', verify: null } };
     } else if (st.unlocked) {
       S.screen = 'vault';
       await refreshVault();
@@ -237,7 +237,7 @@
         <div class="setup-wrap content">
           <div class="brand" style="margin-bottom:18px">${MARK_SVG}<span class="brand-name">AsyncVault</span></div>
           <h1>Inicia sesión</h1>
-          <p class="lead">Accede a tu bóveda cifrada desde cualquier dispositivo. Te enviaremos un código de 6 dígitos al correo para confirmar el acceso; la contraseña maestra se usa solo aquí y nunca se envía al servidor.</p>
+          <p class="lead">Accede a tu bóveda cifrada desde cualquier dispositivo. Te enviaremos un código de 6 dígitos al correo para confirmar el acceso. Cuando lo verifiques, te pediremos la contraseña maestra para abrir tu bóveda; nunca se envía al servidor.</p>
           <form class="setup-form" id="setup-form" novalidate>
             <label class="field">
               <span class="field-label">Correo de tu cuenta</span>
@@ -249,14 +249,7 @@
                 <input class="input" name="cloud-password" type="password" autocomplete="current-password" placeholder="No es la contraseña maestra">
                 <button class="icon-btn input-reveal" type="button" data-act="toggle-setup-pw" title="Mostrar contraseña" aria-label="Mostrar contraseña">${AppIcon('eye', { size: 'action' })}</button>
               </div>
-            </div>
-            <div class="field">
-              <span class="field-label">Contraseña maestra de la bóveda</span>
-              <div class="input-wrap">
-                <input class="input" name="cloud-master" type="password" autocomplete="current-password" placeholder="Tu contraseña maestra">
-                <button class="icon-btn input-reveal" type="button" data-act="toggle-setup-pw" title="Mostrar contraseña" aria-label="Mostrar contraseña">${AppIcon('eye', { size: 'action' })}</button>
-              </div>
-              <span class="field-hint">Se usa solo aquí para derivar la clave; nunca se envía ni se guarda en el servidor.</span>
+              <span class="field-hint">Después del código de 6 dígitos te pediremos la contraseña maestra de la bóveda.</span>
             </div>
             <div class="field-error" id="setup-error" role="alert">${esc(s.error)}</div>
           </form>
@@ -858,7 +851,6 @@
     const submitBtn = () => app.querySelector('.setup-actions button[type="submit"]');
     const finishSignin = async (email, label) => {
       const cloud = S.setup.cloud;
-      const master = cloud.master || '';
       const link = await api({ type: 'vp:cloud-link' });
       if (!link || !link.ok) {
         const btn = submitBtn();
@@ -866,12 +858,13 @@
         showErr((link && link.error) || 'No se pudo acceder a tu bóveda.');
         return;
       }
+      let provisional = false;
       try {
         const acc = await api({ type: 'vp:cloud-account' });
-        if (acc && acc.passwordProvisional) toast('Clave provisoria: cámbiala en Ajustes del panel', 'err', 5000);
+        provisional = !!(acc && acc.passwordProvisional);
       } catch { /* opcional */ }
       if (link.empty) {
-        cloud.verify = null; cloud.password = ''; cloud.master = '';
+        cloud.verify = null; cloud.password = '';
         S.setup.mode = 'create';
         S.setup.step = 1;
         S.setup.email = email;
@@ -880,34 +873,13 @@
         render();
         return;
       }
-      cloud.password = '';
-      cloud.master = '';
+      cloud.verify = null; cloud.password = '';
       S.setup.password = '';
-      // La bóveda ya está sincronizada automáticamente; abrimos con la
-      // contraseña maestra indicada en el inicio de sesión, sin pasos extra.
-      if (master) {
-        const res = await api({ type: 'vp:unlock', passphrase: master });
-        if (res && res.ok) {
-          S.lock = { busy: false, error: '', cooldownUntil: 0, failed: 0, notice: '' };
-          S.screen = 'vault';
-          S.vault.expanded = null; S.vault.revealed = null;
-          S.nav = 'root';
-          await refreshVault();
-          render();
-          return;
-        }
-        S.lock = {
-          busy: false, error: (res && res.error) || 'Contraseña maestra incorrecta.',
-          cooldownUntil: (res && res.cooldownUntil) || 0, failed: 0, notice: '',
-        };
-        S.screen = 'lock';
-        S.nav = 'root';
-        render();
-        if (S.lock.cooldownUntil > Date.now()) startLockTicker();
-        return;
-      }
+      if (provisional) toast('Clave provisoria: cámbiala en Ajustes del panel', 'err', 5000);
+      // La cuenta ya está validada (contraseña + código). Recién ahora pedimos
+      // la contraseña maestra en la pantalla de bloqueo para abrir la bóveda.
+      S.lock = { busy: false, error: '', cooldownUntil: 0, failed: 0, notice: 'Cuenta confirmada. Escribe tu contraseña maestra para abrir tu bóveda.' };
       S.screen = 'lock';
-      S.lock = { busy: false, error: '', cooldownUntil: 0, failed: 0, notice: '' };
       S.nav = 'root';
       render();
     };
@@ -1048,19 +1020,15 @@
         const cloud = S.setup.cloud;
         const email = String(fd.get('cloud-email') || '').trim();
         const password = String(fd.get('cloud-password') || '');
-        const master = String(fd.get('cloud-master') || '');
         if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { showErr('Escribe un correo válido.'); return; }
         if (!password) { showErr('Escribe la contraseña de tu cuenta.'); return; }
-        if (!master) { showErr('Escribe tu contraseña maestra para abrir tu bóveda.'); return; }
         cloud.email = email;
-        cloud.master = master;
         showErr('');
         if (btn) { btn.disabled = true; btn.textContent = 'Conectando…'; }
         const r = await api({ type: 'vp:cloud-login', email, password });
-        if (!r.ok) {
+        if (!r || !r.ok) {
           if (btn) { btn.disabled = false; btn.innerHTML = `${AppIcon('cloud', { size: 'action' })} Entrar`; }
-          cloud.master = '';
-          showErr(r.error || 'No se pudo iniciar sesión.');
+          showErr((r && r.error) || 'No se pudo iniciar sesión.');
           return;
         }
         if (r.verificationRequired) {
@@ -2110,7 +2078,7 @@
         S.vault.menuOpen = false;
         await api({ type: 'vp:cloud-logout' });
         S.screen = 'setup';
-        S.setup = { mode: 'choose', step: 1, name: '', email: '', password: '', hint: '', error: '', notice: '', cloud: { name: '', email: '', password: '', master: '', verify: null } };
+        S.setup = { mode: 'choose', step: 1, name: '', email: '', password: '', hint: '', error: '', notice: '', cloud: { name: '', email: '', password: '', verify: null } };
         render();
         toast('Sesión cerrada');
         break;
