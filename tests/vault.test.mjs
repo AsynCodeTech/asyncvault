@@ -43,10 +43,16 @@ function makeFakeCloud() {
         return { ok: false, status: 409, error: 'Conflicto', body: { vault: clone(cloud.remote.vault) } };
       }
       const prev = cloud.remote.vault || {};
+      const incomingKey = payload.server_key == null ? '' : String(payload.server_key).trim().toLowerCase();
+      if (prev.server_key && incomingKey !== prev.server_key) {
+        return { ok: false, status: 409, error: 'La segunda llave de la bóveda no coincide.', body: { vault: clone(prev) } };
+      }
+      const serverKey = prev.server_key || incomingKey;
       const ts = cloud.nextTs();
       const row = {
         id: payload.id, version: 4, kdf: payload.kdf, iterations: payload.iterations,
         salt: payload.salt, verifier: payload.verifier, hint: payload.hint || '', name: payload.name || '',
+        server_key: serverKey,
         count: payload.count || 0, data: clone(payload.data), blob: '',
         created_at: prev.created_at || new Date(ts).toISOString().replace(/\.\d{3}Z$/, 'Z'),
         updated_at: ts,
@@ -746,7 +752,7 @@ await test('JSONB v4: cada campo se cifra por separado con su propio IV y AAD', 
   const flat = JSON.stringify(raw);
   for (const secret of ['Banco', 'banco.cl', 'SuperSecreto-123', 'ada']) assert.ok(!flat.includes(secret), `sin texto plano: ${secret}`);
   // Se puede descifrar cada campo con su AAD de bóveda/colección/id/campo.
-  const key = await VPCrypto.deriveKey(MASTER, t.dump().state.meta.salt, t.dump().state.meta.iterations);
+  const key = await VPCrypto.deriveVaultKey(MASTER, t.dump().state.meta.salt, t.dump().state.meta.iterations, t.dump().state.meta.serverKey);
   const title = await VPCrypto.decrypt(fields.title, key, `vaultpass:vault:v1:v4:${raw.id}:passwords:${r.entry.id}:title`);
   assert.equal(title, 'Banco');
   const password = await VPCrypto.decrypt(fields.password, key, `vaultpass:vault:v1:v4:${raw.id}:passwords:${r.entry.id}:password`);
@@ -851,40 +857,198 @@ await test('JSONB v4: cada tipo tiene su propia sección, sin campos derivados y
   assert.equal(afterDel.trash, undefined);
   assert.ok((await a.listTrash()).entries.some((e) => e.id === note.entry.id));
   // La AAD incluye la sección: no se puede reutilizar un cifrado en otra sección.
-  const key = await VPCrypto.deriveKey(MASTER, t.dump().state.meta.salt, t.dump().state.meta.iterations);
+  const key = await VPCrypto.deriveVaultKey(MASTER, t.dump().state.meta.salt, t.dump().state.meta.iterations, t.dump().state.meta.serverKey);
   const id = t.dump().state.vault.id;
   const cipher = afterDel.passwords[pw.entry.id].f.title;
   await assert.rejects(() => VPCrypto.decrypt(cipher, key, `vaultpass:vault:v1:v4:${id}:notes:${pw.entry.id}:title`));
 });
 
-await test('migración: una bóveda local antigua (blob v2) se convierte a JSONB v4 al leerla', async () => {
+await test('migración: una bóveda antigua sin segunda llave se descifra con la maestra y se recifra con la llave del servidor', async () => {
   const t = makeEnv();
-  const a = VP.createVaultActions(t.env);
-  await a.setup({ passphrase: MASTER });
-  const d = t.dump();
-  const meta = d.state.meta;
-  const key = await VPCrypto.deriveKey(MASTER, meta.salt, meta.iterations);
+  const salt = VPCrypto.hex(VPCrypto.randomBytes(16));
+  const legacyKey = await VPCrypto.deriveKey(MASTER, salt, VPCrypto.ITERATIONS);
+  const vaultId = 'vieja-boveda-1';
   const legacyEntry = {
     id: 'vieja-1', type: 'password', title: 'Vieja', url: 'https://vieja.cl', host: 'vieja.cl',
     username: 'ada', password: 'Clave-Vieja-9', createdAt: 1, updatedAt: 2, deletedAt: 0,
   };
-  const blob = await VPCrypto.encrypt({ version: 2, items: [legacyEntry], trash: [], folders: ['Legado'] }, key, `vaultpass:vault:v1:${meta.id}`);
-  const legacyVault = { id: meta.id, salt: meta.salt, kdf: meta.kdf, iterations: meta.iterations, verifier: meta.verifier, createdAt: meta.createdAt, updatedAt: 3, count: 1, blob };
-  t.setLocalRaw({ vault: legacyVault });
-  const a2 = VP.createVaultActions(t.env);
-  const list = await a2.list({});
+  const blob = await VPCrypto.encrypt({ version: 2, items: [legacyEntry], trash: [], folders: ['Legado'] }, legacyKey, `vaultpass:vault:v1:${vaultId}`);
+  const verifier = await VPCrypto.makeVerifier(legacyKey);
+  const created = '2026-01-01T00:00:00Z';
+  t.cloud.remote.vault = {
+    id: vaultId, version: 1, kdf: 'PBKDF2-SHA256', iterations: VPCrypto.ITERATIONS, salt, verifier,
+    hint: 'pista vieja', name: 'Vieja', server_key: '', blob, data: {}, count: 1,
+    created_at: created, updated_at: created,
+  };
+  const a = VP.createVaultActions(t.env);
+  const linked = await a.linkCloud();
+  assert.equal(linked.ok, true, JSON.stringify(linked));
+  assert.equal(t.dump().state.meta.serverKey, '', 'la bóveda antigua aún no tiene segunda llave');
+  const unlocked = await a.unlock(MASTER);
+  assert.equal(unlocked.ok, true, JSON.stringify(unlocked));
+  // Se migró a v4 cifrado con la segunda llave y se guardó en la API.
+  const remote = t.cloud.remote.vault;
+  assert.match(remote.server_key, /^[0-9a-f]{64}$/, 'la API recibe la segunda llave aleatoria');
+  assert.equal(remote.data.version, 4);
+  assert.equal(remote.blob, '');
+  assert.equal(remote.verifier, t.dump().state.meta.verifier);
+  assert.notEqual(remote.verifier, verifier, 'el verificador cambia al combinar la segunda llave');
+  assert.ok(remote.data.passwords['vieja-1'].f.password.iv);
+  assert.ok(!JSON.stringify(remote).includes('Clave-Vieja-9'));
+  const list = await a.list({});
   assert.equal(list.ok, true, JSON.stringify(list));
   assert.equal(list.entries.length, 1);
   assert.equal(list.entries[0].title, 'Vieja');
-  assert.equal((await a2.detail({ id: 'vieja-1' })).entry.password, 'Clave-Vieja-9');
-  const migrated = t.dump().state.vault;
-  assert.equal(migrated.data.version, 4);
-  assert.equal(migrated.blob, undefined);
-  assert.ok(migrated.data.passwords['vieja-1'].f.password.iv);
-  assert.equal(t.cloud.remote.vault.data.version, 4, 'la API recibe la bóveda migrada');
-  assert.equal(t.cloud.remote.vault.blob, '');
+  assert.equal((await a.detail({ id: 'vieja-1' })).entry.password, 'Clave-Vieja-9');
   assert.equal(list.stats.folders.includes('Legado'), true);
-  assert.ok(!JSON.stringify(migrated).includes('Clave-Vieja-9'));
+  // Tras bloquear, ya se abre con la maestra + segunda llave.
+  await a.lock('manual');
+  assert.equal((await a.unlock('mala-clave-123')).ok, false);
+  assert.equal((await a.unlock(MASTER)).ok, true);
+  assert.equal((await a.detail({ id: 'vieja-1' })).entry.password, 'Clave-Vieja-9');
+});
+
+await test('segunda llave: importRemote migra una bóveda antigua sin segunda llave al abrirla', async () => {
+  const t = makeEnv();
+  const salt = VPCrypto.hex(VPCrypto.randomBytes(16));
+  const legacyKey = await VPCrypto.deriveKey(MASTER, salt, VPCrypto.ITERATIONS);
+  const vaultId = 'remota-vieja-1';
+  const blob = await VPCrypto.encrypt({ version: 2, items: [{
+    id: 'remota-1', type: 'password', title: 'Remota', url: 'remota.cl', host: 'remota.cl',
+    username: 'ada', password: 'Clave-Remota-9', createdAt: 1, updatedAt: 2, deletedAt: 0,
+  }], trash: [], folders: [] }, legacyKey, `vaultpass:vault:v1:${vaultId}`);
+  const verifier = await VPCrypto.makeVerifier(legacyKey);
+  const created = '2026-01-02T00:00:00Z';
+  t.cloud.remote.vault = {
+    id: vaultId, version: 1, kdf: 'PBKDF2-SHA256', iterations: VPCrypto.ITERATIONS, salt, verifier,
+    hint: '', name: 'Remota', server_key: '', blob, data: {}, count: 1, created_at: created, updated_at: created,
+  };
+  const a = VP.createVaultActions(t.env);
+  const r = await a.importRemote({
+    passphrase: MASTER, salt, iterations: VPCrypto.ITERATIONS, verifier, id: vaultId, blob,
+    data: {}, hint: '', name: 'Remota', email: 'ada@example.com', remoteUpdatedAt: created, serverKey: '',
+  });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const remote = t.cloud.remote.vault;
+  assert.match(remote.server_key, /^[0-9a-f]{64}$/, 'la importación genera y sube la segunda llave');
+  assert.equal(remote.data.version, 4);
+  assert.equal(remote.blob, '');
+  assert.notEqual(remote.verifier, verifier);
+  assert.equal(t.dump().state.meta.serverKey, remote.server_key);
+  const list = await a.list({});
+  assert.equal(list.entries.length, 1);
+  assert.equal((await a.detail({ id: 'remota-1' })).entry.password, 'Clave-Remota-9');
+  await a.lock('manual');
+  assert.equal((await a.unlock(MASTER)).ok, true);
+  assert.equal((await a.detail({ id: 'remota-1' })).entry.password, 'Clave-Remota-9');
+});
+
+await test('segunda llave: dos dispositivos que migran a la vez no dejan la bóveda ilegible', async () => {
+  const salt = VPCrypto.hex(VPCrypto.randomBytes(16));
+  const legacyKey = await VPCrypto.deriveKey(MASTER, salt, VPCrypto.ITERATIONS);
+  const verifier = await VPCrypto.makeVerifier(legacyKey);
+  const created = '2023-01-03T00:00:00Z';
+  const legacyRemote = () => ({
+    id: 'carrera-1', version: 4, kdf: 'PBKDF2-SHA256', iterations: VPCrypto.ITERATIONS, salt, verifier,
+    hint: '', name: 'Carrera', server_key: '', blob: '',
+    data: { version: 4, passwords: {}, passkeys: {}, notes: {}, cards: {}, contacts: {}, documents: {}, folders: null },
+    count: 0, created_at: created, updated_at: created,
+  });
+  // Dispositivo 1 migra primero.
+  const t1 = makeEnv();
+  t1.cloud.remote.vault = legacyRemote();
+  const a1 = VP.createVaultActions(t1.env);
+  assert.equal((await a1.linkCloud()).ok, true);
+  const migrated = await a1.unlock(MASTER);
+  assert.equal(migrated.ok, true, JSON.stringify(migrated));
+  const winner = clone(t1.cloud.remote.vault);
+  assert.match(winner.server_key, /^[0-9a-f]{64}$/);
+  // Dispositivo 2 ya había descargado la versión antigua y desbloquea cuando
+  // el servidor ya tiene la segunda llave del dispositivo 1.
+  const t2 = makeEnv();
+  t2.cloud.remote.vault = legacyRemote();
+  const a2 = VP.createVaultActions(t2.env);
+  assert.equal((await a2.linkCloud()).ok, true);
+  t2.cloud.remote.vault = clone(winner);
+  const raced = await a2.unlock(MASTER);
+  assert.equal(raced.ok, false);
+  assert.equal(raced.locked, true, 'al detectar otra segunda llave se baja la versión migrada y se bloquea');
+  assert.equal(t2.cloud.remote.vault.server_key, winner.server_key, 'la llave ganadora no se sobrescribe');
+  // Al reintentar con la versión migrada ya baja, la maestra vuelve a abrirla.
+  const again = await a2.unlock(MASTER);
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.equal((await a2.list({})).ok, true);
+});
+
+await test('segunda llave: sin la llave del servidor la maestra correcta no descifra la bóveda', async () => {
+  const t1 = makeEnv();
+  const a1 = VP.createVaultActions(t1.env);
+  await a1.setup({ passphrase: MASTER });
+  await a1.saveEntry({ title: 'GitHub', url: 'github.com', username: 'ada', password: 'gh-pass-12345' });
+  const remote = clone(t1.cloud.remote.vault);
+  assert.match(remote.server_key, /^[0-9a-f]{64}$/);
+  // Otro dispositivo recibe la bóveda sin la segunda llave (o con otra).
+  for (const badKey of ['', VPCrypto.generateServerKey(), VPCrypto.generateServerKey().toUpperCase() === remote.server_key ? '0'.repeat(64) : remote.server_key.slice(0, 63) + (remote.server_key.endsWith('0') ? '1' : '0')]) {
+    const t2 = makeEnv();
+    t2.cloud.remote.vault = Object.assign(clone(remote), { server_key: badKey });
+    const a2 = VP.createVaultActions(t2.env);
+    assert.equal((await a2.linkCloud()).ok, true);
+    assert.equal((await a2.unlock(MASTER)).ok, false, `sin la segunda llave correcta no debe abrir (${badKey})`);
+  }
+});
+
+await test('segunda llave: dos cuentas con la misma maestra usan llaves y cifrados distintos', async () => {
+  const t1 = makeEnv();
+  const a1 = VP.createVaultActions(t1.env);
+  await a1.setup({ passphrase: MASTER });
+  const r1 = await a1.saveEntry({ title: 'Banco', url: 'banco.cl', username: 'ada', password: 'Mismo-Dato-1' });
+  const t2 = makeEnv();
+  const a2 = VP.createVaultActions(t2.env);
+  await a2.setup({ passphrase: MASTER });
+  const r2 = await a2.saveEntry({ title: 'Banco', url: 'banco.cl', username: 'ada', password: 'Mismo-Dato-1' });
+  const m1 = t1.dump().state.meta;
+  const m2 = t2.dump().state.meta;
+  assert.notEqual(m1.serverKey, m2.serverKey, 'cada bóveda tiene su segunda llave aleatoria');
+  assert.notEqual(m1.salt, m2.salt);
+  const k1 = await VPCrypto.deriveVaultKey(MASTER, m1.salt, m1.iterations, m1.serverKey);
+  const k2 = await VPCrypto.deriveVaultKey(MASTER, m2.salt, m2.iterations, m2.serverKey);
+  const id1 = t1.dump().state.vault.id;
+  const id2 = t2.dump().state.vault.id;
+  const c1 = t1.dump().state.vault.data.passwords[r1.entry.id].f.password;
+  const c2 = t2.dump().state.vault.data.passwords[r2.entry.id].f.password;
+  assert.equal(await VPCrypto.decrypt(c1, k1, `vaultpass:vault:v1:v4:${id1}:passwords:${r1.entry.id}:password`), 'Mismo-Dato-1');
+  assert.equal(await VPCrypto.decrypt(c2, k2, `vaultpass:vault:v1:v4:${id2}:passwords:${r2.entry.id}:password`), 'Mismo-Dato-1');
+  await assert.rejects(() => VPCrypto.decrypt(c1, k2, `vaultpass:vault:v1:v4:${id1}:passwords:${r1.entry.id}:password`));
+});
+
+await test('segunda llave: si no hay red al migrar una bóveda antigua, sigue funcionando y reintenta al siguiente desbloqueo', async () => {
+  const t = makeEnv();
+  const salt = VPCrypto.hex(VPCrypto.randomBytes(16));
+  const legacyKey = await VPCrypto.deriveKey(MASTER, salt, VPCrypto.ITERATIONS);
+  const verifier = await VPCrypto.makeVerifier(legacyKey);
+  const created = '2026-01-01T00:00:00Z';
+  t.cloud.remote.vault = {
+    id: 'vieja-offline', version: 4, kdf: 'PBKDF2-SHA256', iterations: VPCrypto.ITERATIONS, salt, verifier,
+    hint: '', name: '', server_key: '', blob: '',
+    data: { version: 4, passwords: {}, passkeys: {}, notes: {}, cards: {}, contacts: {}, documents: {}, folders: null },
+    count: 0, created_at: created, updated_at: created,
+  };
+  const a = VP.createVaultActions(t.env);
+  assert.equal((await a.linkCloud()).ok, true);
+  t.cloud.fail.putVault = true;
+  t.cloud.fail.patchVault = true;
+  const u1 = await a.unlock(MASTER);
+  assert.equal(u1.ok, true, JSON.stringify(u1));
+  assert.equal(t.dump().state.meta.serverKey, '', 'sin red no se activa la segunda llave todavía');
+  assert.equal((await a.saveEntry({ title: 'Local', url: 'local.cl', username: 'u', password: 'p' })).ok, false, 'sin API no se guarda');
+  assert.equal((await a.list({})).entries.length, 0);
+  t.cloud.fail.putVault = false;
+  t.cloud.fail.patchVault = false;
+  await a.lock('manual');
+  assert.equal((await a.unlock(MASTER)).ok, true);
+  assert.match(t.cloud.remote.vault.server_key, /^[0-9a-f]{64}$/);
+  assert.equal(t.cloud.remote.vault.data.version, 4);
+  assert.match(t.cloud.remote.vault.verifier, /^[A-Za-z0-9_-]+$/);
 });
 
 await test('saveEntry con replaceId actualiza la entrada existente (autoguardado)', async () => {

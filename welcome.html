@@ -67,7 +67,7 @@
       </div>
       <div class="foot">
         <span><i data-ic="lockKeyhole" data-size="action"></i> AES-256-GCM</span>
-        <span><i data-ic="fingerprint" data-size="action"></i> PBKDF2 · 310 000</span>
+        <span><i data-ic="fingerprint" data-size="action"></i> PBKDF2 + HKDF · 2 llaves</span>
         <span><i data-ic="shieldCheck" data-size="action"></i> Solo tú puedes leerla</span>
         <span><i data-ic="eyeOff" data-size="action"></i> Sin rastreo</span>
       </div>
@@ -84,8 +84,8 @@
         <summary><i data-ic="shieldCheck" data-size="action"></i> <span data-i18n-html="welcome.privacySummary">¿Quién puede ver mis contraseñas y tarjetas?</span></summary>
         <div class="welcome-privacy-body" data-i18n-html="welcome.privacyBody">
           <p><strong>Solo tú.</strong> Todo se cifra con AES-256-GCM en tu dispositivo antes de enviarse a tu cuenta AsyncVault. La contraseña maestra no se guarda ni se envía al servidor, y no hay analítica, anuncios ni rastreadores de terceros.</p>
-          <p>AsyncVault guarda la bóveda cifrada en tu cuenta a través de su API. El servidor solo recibe un bloque cifrado ilegible: ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</p>
-          <p class="dim">Límites honestos: si olvidas la contraseña maestra no hay recuperación; la pista se guarda sin cifrar; una copia JSON exportada va en claro; y un dispositivo desbloqueado o infectado puede exponer lo que muestre.</p>
+          <p>AsyncVault guarda la bóveda cifrada en tu cuenta a través de su API. El servidor custodia también una segunda llave aleatoria por bóveda que se combina en tu dispositivo con la derivada de tu contraseña maestra; sin la maestra, ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</p>
+          <p class="dim">Límites honestos: si olvidas la contraseña maestra no hay recuperación; la segunda llave no protege si alguien conoce tu maestra y además accede a tu cuenta o a la base de datos; la pista se guarda sin cifrar; una copia JSON exportada va en claro; y un dispositivo desbloqueado o infectado puede exponer lo que muestre.</p>
         </div>
       </details>
       <div class="welcome-note"><i data-ic="triangleAlert" data-size="action"></i><span data-i18n-html="welcome.note"><strong>Importante:</strong> si olvidas la contraseña maestra no hay forma de recuperar la bóveda. Anota una pista o guarda una copia de seguridad cuando tengas datos.</span></div>

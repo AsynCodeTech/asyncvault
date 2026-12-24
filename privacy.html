@@ -34,10 +34,10 @@
       <div class="pv-wrap pv-hero-in">
         <span class="pv-kicker" data-i18n-html="pv.kicker">Transparencia por diseño</span>
         <h1 data-i18n-html="pv.h1">Tus claves y tarjetas son solo tuyas.</h1>
-        <p class="pv-lead" data-i18n-html="pv.lead">AsyncVault cifra todo en tu dispositivo <b>antes</b> de enviarlo a tu cuenta. Tu contraseña maestra nunca se envía ni se guarda en un servidor: sin ella, tu bóveda es un bloque ilegible para cualquiera. <b>Ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</b></p>
+        <p class="pv-lead" data-i18n-html="pv.lead">AsyncVault cifra todo en tu dispositivo <b>antes</b> de enviarlo a tu cuenta. Tu contraseña maestra nunca se envía ni se guarda en un servidor: se combina aquí con una segunda llave aleatoria que custodia el servidor y, sin tu maestra, tu bóveda sigue siendo un bloque ilegible para cualquiera. <b>Ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</b></p>
         <div class="pv-pills" data-i18n-html="pv.pills">
           <span class="pv-pill">AES-256-GCM</span>
-          <span class="pv-pill">PBKDF2-SHA256 · 310 000 iteraciones</span>
+          <span class="pv-pill">PBKDF2-SHA256 + HKDF · 2 llaves</span>
           <span class="pv-pill">Sin analítica ni rastreo</span>
           <span class="pv-pill">Sin código remoto</span>
           <span class="pv-pill">Datos siempre desde la API</span>
@@ -61,12 +61,12 @@
         </div>
         <div class="pv-tr" role="row">
           <div role="cell"><strong>Servidor AsyncVault</strong><span>Siempre (API de tu cuenta)</span></div>
-          <div role="cell">Bloque cifrado <code>{ iv, data }</code>, sal, verificador, pista opcional, nombre de la bóveda, contador y fechas. Además, los datos de tu cuenta: correo, nombre y hash bcrypt de la contraseña de cuenta (distinta de la maestra). <b>Nunca</b> tus claves, tarjetas o documentos en claro.</div>
+          <div role="cell">Bloque cifrado <code>{ iv, data }</code>, segunda llave aleatoria de la bóveda (<code>server_key</code>, que solo se entrega a una sesión autenticada), sal, verificador, pista opcional, nombre de la bóveda, contador y fechas. Además, los datos de tu cuenta: correo, nombre y hash bcrypt de la contraseña de cuenta (distinta de la maestra). <b>Nunca</b> tus claves, tarjetas o documentos en claro.</div>
           <div role="cell"><span class="pv-tag warn">Solo cifrado</span></div>
         </div>
         <div class="pv-tr" role="row">
           <div role="cell"><strong>Desarrollador</strong><span>Quien administra el servicio</span></div>
-          <div role="cell">Como mucho, lo mismo que hay en la base de datos: un bloque cifrado y metadatos. No tiene tu contraseña maestra ni puede descifrarlo.</div>
+          <div role="cell">Como mucho, lo mismo que hay en la base de datos: un bloque cifrado, la segunda llave aleatoria y metadatos. No tiene tu contraseña maestra y la segunda llave por sí sola no permite descifrar la bóveda.</div>
           <div role="cell"><span class="pv-tag warn">Solo cifrado</span></div>
         </div>
         <div class="pv-tr" role="row">
@@ -83,15 +83,15 @@
       <div class="pv-grid" data-i18n-html="pv.grid">
         <article class="pv-card">
           <h3>Cifrado en tu dispositivo</h3>
-          <p>Todo se cifra con <b>AES-256-GCM</b> en tu dispositivo antes de enviarse a la API. La clave se deriva de tu contraseña maestra con <b>PBKDF2-SHA256</b> (310 000 iteraciones y sal aleatoria de 16 bytes), cada guardado usa un IV nuevo y el contenido va autenticado con un AAD que incluye el identificador de la bóveda.</p>
+          <p>Todo se cifra con <b>AES-256-GCM</b> en tu dispositivo antes de enviarse a la API. La clave se deriva de tu contraseña maestra con <b>PBKDF2-SHA256</b> (310 000 iteraciones y sal aleatoria de 16 bytes) y se combina con una segunda llave aleatoria de 32 bytes que custodia el servidor mediante <b>HKDF-SHA256</b>: hacen falta ambas. Cada guardado usa un IV nuevo y el contenido va autenticado con un AAD que incluye el identificador de la bóveda.</p>
         </article>
         <article class="pv-card">
           <h3>Tu contraseña maestra nunca viaja</h3>
-          <p>Tu contraseña maestra no se escribe en disco ni se envía al servidor. La bóveda se trae cifrada desde la API y solo se descifra en memoria mientras está desbloqueada. No se guarda ninguna copia de la bóveda en el dispositivo. Solo si activas «Mantener sesión» la clave derivada queda en el almacenamiento local de este dispositivo, y se borra al pulsar <b>Bloquear</b>, al desactivar la opción o al borrar la bóveda.</p>
+          <p>Tu contraseña maestra no se escribe en disco ni se envía al servidor. La bóveda se trae cifrada desde la API y solo se descifra en memoria mientras está desbloqueada. No se guarda ninguna copia de la bóveda en el dispositivo. Solo si activas «Mantener sesión» la clave final de la sesión queda en el almacenamiento local de este dispositivo, y se borra al pulsar <b>Bloquear</b>, al desactivar la opción, al cerrar sesión o al borrar la bóveda.</p>
         </article>
         <article class="pv-card">
-          <h3>El servidor solo guarda un bloque ilegible</h3>
-          <p>La API recibe únicamente el bloque cifrado y metadatos mínimos. La contraseña de la cuenta (login de la API) se guarda como hash bcrypt y es distinta de la maestra. Quien administre la base de datos vería texto cifrado.</p>
+          <h3>El servidor guarda un bloque ilegible y una segunda llave</h3>
+          <p>La API recibe el bloque cifrado, una segunda llave aleatoria por bóveda y metadatos mínimos. Esa segunda llave se combina en tu dispositivo con la derivada de tu contraseña maestra; por sí sola no permite descifrar nada y la maestra nunca se envía. La contraseña de la cuenta (login de la API) se guarda como hash bcrypt y es distinta de la maestra. Quien administre la base de datos vería texto cifrado y la segunda llave, pero no tu maestra.</p>
         </article>
         <article class="pv-card">
           <h3>Tú tienes el control</h3>
@@ -142,7 +142,7 @@
       <h2>Cómo puedes comprobarlo</h2>
       <p class="pv-sub">No hace falta confiar por fe.</p>
       <ol class="pv-steps" data-i18n-html="pv.steps">
-        <li><b>Sin bóveda en disco.</b> La bóveda cifrada se trae de la API y solo vive en la memoria de sesión mientras el navegador está abierto; en disco únicamente quedan la sesión de tu cuenta y la clave derivada si activas «Mantener sesión»; si no, nada.</li>
+        <li><b>Sin bóveda en disco.</b> La bóveda cifrada se trae de la API y solo vive en la memoria de sesión mientras el navegador está abierto; en disco únicamente quedan la sesión de tu cuenta y la clave final de la sesión si activas «Mantener sesión»; si no, nada.</li>
         <li><b>DevTools → Red.</b> Abre las herramientas de desarrollo mientras desbloqueas o guardas: no sale ningún dato en claro; solo viaja el bloque cifrado <code>{ iv, data }</code>.</li>
         <li><b>Permisos acotados.</b> En <code>chrome://extensions</code> verás <code>storage</code>, <code>unlimitedStorage</code>, <code>tabs</code>, <code>alarms</code>, <code>clipboardRead</code> y acceso a <code>https://hub.asyncode.cl</code>; el content script solo se ejecuta en páginas <code>http</code>/<code>https</code> para detectar formularios de acceso y rellenarlos cuando tú lo pides. El portapapeles solo se lee para vaciarlo tras copiar una contraseña; nunca se envía nada.</li>
         <li><b>Código legible y sin código remoto.</b> La extensión se distribuye sin ofuscar y todos sus archivos están dentro del paquete; puedes revisarlos o recalcular el sello por tu cuenta.</li>
@@ -158,6 +158,7 @@
         <p class="pv-sub" data-i18n-html="pv.limitsSub">Lo que AsyncVault <b>no</b> puede prometer, dicho claramente.</p>
         <ul class="pv-list" data-i18n-html="pv.limits">
           <li><b>Si olvidas la contraseña maestra no hay recuperación posible.</b> Ni el desarrollador ni nadie puede descifrar la bóveda.</li>
+          <li><b>La segunda llave no sustituye a tu contraseña maestra:</b> si alguien conoce tu maestra y además accede a tu cuenta o a la base de datos, podría descifrar la bóveda. Dos cuentas con la misma maestra usan llaves y cifrados distintos.</li>
           <li><b>La pista se guarda sin cifrar</b> y se muestra en la pantalla de bloqueo: no escribas en ella datos sensibles.</li>
           <li><b>La copia JSON exportada va en claro:</b> guárdala en un lugar seguro y bórrala cuando termines.</li>
           <li><b>Un dispositivo desbloqueado o comprometido</b> puede exponer lo que se muestra en pantalla. Bloquea la bóveda al terminar.</li>

@@ -460,12 +460,12 @@
         <div class="lock-error" id="gate-error" role="alert">${g.error ? `${AppIcon('triangleAlert', { size: 'action' })}<span>${esc(g.error)}</span>` : ''}</div>
         <div class="gate-foot">
           <div class="lock-tip hidden" id="gate-hint">${AppIcon('info', { size: 'action' })}<span>${esc(g.hint)}</span></div>
-          <div class="lock-tip">${AppIcon('lockKeyhole', { size: 'action' })}<span>Ni el servidor ni el desarrollador pueden leer tu bóveda: el cifrado y tu contraseña maestra se quedan en tu dispositivo.</span></div>
+          <div class="lock-tip">${AppIcon('lockKeyhole', { size: 'action' })}<span>Ni el servidor ni el desarrollador pueden leer tu bóveda: tu contraseña maestra y la clave combinada se quedan en tu dispositivo.</span></div>
           <details class="gate-security">
             <summary>${AppIcon('shieldCheck', { size: 'action' })} ¿Quién puede ver mis claves y tarjetas?</summary>
             <div class="gate-security-body">
               <p><b>Solo tú.</b> Todo se cifra con AES-256-GCM en tu dispositivo antes de enviarse a tu cuenta AsyncVault. La contraseña maestra no se guarda ni se envía al servidor, y no hay analítica, anuncios ni rastreadores de terceros.</p>
-              <p>AsyncVault guarda la bóveda cifrada a través de la API de tu cuenta. El servidor solo recibe un bloque cifrado ilegible: ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</p>
+              <p>AsyncVault guarda la bóveda cifrada a través de la API de tu cuenta. El servidor custodia también una segunda llave aleatoria por bóveda que se combina con la derivada de tu contraseña maestra en tu dispositivo; sin la maestra, ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</p>
               <p class="muted">Límites: si olvidas la contraseña maestra no hay recuperación; la pista se guarda sin cifrar; una copia exportada va en claro; y un dispositivo desbloqueado o comprometido puede ver lo que muestra. Más detalles en <b>Seguridad</b> dentro de la bóveda.</p>
             </div>
           </details>
@@ -482,7 +482,7 @@
           <p>Guarda tus credenciales, rellénalas con un clic y comprueba al instante qué contraseña usas en cada sitio.</p>
           <div class="gate-points">
             <span>${AppIcon('lockKeyhole', { size: 'action' })} AES-256</span>
-            <span>${AppIcon('fingerprint', { size: 'action' })} PBKDF2 · 310 000 iteraciones</span>
+            <span>${AppIcon('fingerprint', { size: 'action' })} PBKDF2 + HKDF · 2 llaves</span>
             <span>${AppIcon('shieldCheck', { size: 'action' })} Solo tú puedes leerla</span>
             <span>${AppIcon('eyeOff', { size: 'action' })} El servidor solo ve datos cifrados</span>
           </div>
@@ -1368,7 +1368,7 @@
             <div class="v"><button class="btn btn-outline" data-act="nav" data-view="security">${AppIcon('shieldCheck', { size: 'action' })} Centro de seguridad</button></div>
           </div>
           <div class="kv-row">
-            <div class="k"><label for="set-keep-session">Mantener sesión</label><small>Si está activo, la bóveda no se bloquea por inactividad ni al reabrir el navegador al día siguiente. Solo se conservan en el almacenamiento local de este dispositivo la sesión de tu cuenta y la clave derivada (nunca la bóveda); úsalo solo en un equipo de confianza.</small></div>
+            <div class="k"><label for="set-keep-session">Mantener sesión</label><small>Si está activo, la bóveda no se bloquea por inactividad ni al reabrir el navegador al día siguiente. Solo se conservan en el almacenamiento local de este dispositivo la sesión de tu cuenta y la clave final de la sesión (nunca la bóveda); úsalo solo en un equipo de confianza.</small></div>
             <div class="v"><label class="toggle-row" style="width:100%;max-width:280px" title="Mantener la bóveda desbloqueada"><span>Mantener sesión iniciada</span><input class="toggle" id="set-keep-session" type="checkbox" ${st.keepSignedIn ? 'checked' : ''}></label></div>
           </div>
           <div class="kv-row">
@@ -1385,7 +1385,7 @@
           </div>
           <div class="kv-row">
             <div class="k"><label>Cifrado</label><small>Cómo se protege lo que guardas.</small></div>
-            <div class="v" style="flex-wrap:wrap;gap:6px"><span class="chip blue">AES-256-GCM</span><span class="chip">PBKDF2-SHA256 · 310 000 iteraciones</span><span class="chip mint">${AppIcon('circleCheck', { size: 'action' })} ${cl.signedIn ? 'Cifrado en cliente + AsyncVault' : 'Cifrado en cliente'}</span></div>
+            <div class="v" style="flex-wrap:wrap;gap:6px"><span class="chip blue">AES-256-GCM</span><span class="chip">PBKDF2-SHA256 + HKDF · 2 llaves</span><span class="chip mint">${AppIcon('circleCheck', { size: 'action' })} ${cl.signedIn ? 'Cifrado en cliente + AsyncVault' : 'Cifrado en cliente'}</span></div>
           </div>
           <div class="kv-row">
             <div class="k"><label>Bloquear ahora</label><small>Cierra la sesión de la bóveda en todas las pestañas.</small></div>
@@ -1542,10 +1542,10 @@
         <div class="grow">
           <span class="sec-kicker">Privacidad por diseño</span>
           <h2>Tus claves y tarjetas son solo tuyas.</h2>
-          <p>AsyncVault cifra todo en tu dispositivo antes de enviarlo a tu cuenta AsyncVault. Tu contraseña maestra no se envía ni se guarda en ningún servidor: sin ella, la bóveda es un bloque de datos ilegible para cualquier persona, incluido el desarrollador.</p>
+          <p>AsyncVault cifra todo en tu dispositivo antes de enviarlo a tu cuenta AsyncVault. Tu contraseña maestra no se envía ni se guarda en ningún servidor: aquí se combina con una segunda llave aleatoria que custodia el servidor y, sin tu maestra, ni siquiera esa llave permite leer la bóveda, incluido el desarrollador.</p>
           <div class="sec-pills">
             <span class="chip mint">${AppIcon('lockKeyhole', { size: 'action' })} AES-256-GCM</span>
-            <span class="chip">${AppIcon('fingerprint', { size: 'action' })} PBKDF2-SHA256 · 310 000</span>
+            <span class="chip">${AppIcon('fingerprint', { size: 'action' })} PBKDF2-SHA256 + HKDF · 2 llaves</span>
             <span class="chip blue">${AppIcon('eyeOff', { size: 'action' })} Solo tú puedes leerla</span>
             <span class="chip">${AppIcon('cloud', { size: 'action' })} Datos siempre desde la API</span>
           </div>
@@ -1558,17 +1558,17 @@
         <section class="card sec-card">
           <span class="sec-ic blue">${AppIcon('lockKeyhole', { size: 'heading' })}</span>
           <h3>Cifrado en tu dispositivo</h3>
-          <p>Contraseñas, tarjetas, notas seguras, contactos, passkeys, documentos, carpetas y la papelera se cifran con <b>AES-256-GCM</b> en tu dispositivo antes de enviarse a la API. La clave se deriva de tu contraseña maestra con <b>PBKDF2-SHA256</b> (310 000 iteraciones y sal aleatoria) y cada guardado usa un IV nuevo; el contenido va autenticado para detectar manipulaciones.</p>
+          <p>Contraseñas, tarjetas, notas seguras, contactos, passkeys, documentos, carpetas y la papelera se cifran con <b>AES-256-GCM</b> en tu dispositivo antes de enviarse a la API. La clave se deriva de tu contraseña maestra con <b>PBKDF2-SHA256</b> (310 000 iteraciones y sal aleatoria) y se combina con una segunda llave aleatoria de 32 bytes que custodia el servidor mediante <b>HKDF-SHA256</b>; hacen falta ambas. Cada guardado usa un IV nuevo y el contenido va autenticado para detectar manipulaciones.</p>
         </section>
         <section class="card sec-card">
           <span class="sec-ic mint">${AppIcon('keyRound', { size: 'heading' })}</span>
           <h3>Tu contraseña maestra nunca viaja</h3>
-          <p>Tu contraseña maestra no se escribe en disco ni se envía al servidor. La bóveda se trae cifrada desde la API y solo se descifra en memoria mientras está desbloqueada; no se guarda ninguna copia de la bóveda en el dispositivo. Si activas <b>Mantener sesión</b>, solo quedan en el almacenamiento local de este dispositivo la sesión de tu cuenta y la clave derivada (nunca la bóveda), y se borran al pulsar <b>Bloquear</b>, al desactivar la opción o al cerrar sesión. Úsalo solo en equipos de confianza.</p>
+          <p>Tu contraseña maestra no se escribe en disco ni se envía al servidor. La bóveda se trae cifrada desde la API y solo se descifra en memoria mientras está desbloqueada; no se guarda ninguna copia de la bóveda en el dispositivo. Si activas <b>Mantener sesión</b>, solo quedan en el almacenamiento local de este dispositivo la sesión de tu cuenta y la clave final de la sesión (nunca la bóveda), y se borran al pulsar <b>Bloquear</b>, al desactivar la opción o al cerrar sesión. Úsalo solo en equipos de confianza.</p>
         </section>
         <section class="card sec-card">
           <span class="sec-ic violet">${AppIcon('eyeOff', { size: 'heading' })}</span>
           <h3>Ni el servidor ni el desarrollador pueden leerla</h3>
-          <p>No hay analítica, publicidad ni rastreadores de terceros. El servidor AsyncVault solo recibe el <b>bloque cifrado</b> y metadatos mínimos (sal, verificador, pista opcional, nombre, contador y fechas). No recibe tu contraseña maestra ni tus claves, tarjetas o documentos en claro; quien administre la base de datos vería texto cifrado ilegible.</p>
+          <p>No hay analítica, publicidad ni rastreadores de terceros. El servidor AsyncVault solo recibe el <b>bloque cifrado, la segunda llave aleatoria de la bóveda</b> y metadatos mínimos (sal, verificador, pista opcional, nombre, contador y fechas). No recibe tu contraseña maestra ni tus claves, tarjetas o documentos en claro; sin tu maestra, quien administre la base de datos vería texto cifrado y la segunda llave, que por sí sola no descifra nada.</p>
         </section>
         <section class="card sec-card">
           <span class="sec-ic amber">${AppIcon('shield', { size: 'heading' })}</span>
@@ -1585,11 +1585,11 @@
         </div>
         <div class="sec-vis-row">
           <div class="sec-vis-who">Servidor AsyncVault<span>Siempre (API de tu cuenta)</span></div>
-          <div class="sec-vis-what">Bloque cifrado <code>{ iv, data }</code>, sal, verificador, pista opcional, nombre de la bóveda, contador y fechas. Además, los datos de tu cuenta: correo, nombre y hash bcrypt de la contraseña de cuenta (distinta de la maestra). Nunca tus claves, tarjetas ni documentos en claro.</div>
+          <div class="sec-vis-what">Bloque cifrado <code>{ iv, data }</code>, segunda llave aleatoria de la bóveda (server_key, que solo se entrega a una sesión autenticada), sal, verificador, pista opcional, nombre de la bóveda, contador y fechas. Además, los datos de tu cuenta: correo, nombre y hash bcrypt de la contraseña de cuenta (distinta de la maestra). Nunca tus claves, tarjetas ni documentos en claro.</div>
         </div>
         <div class="sec-vis-row">
           <div class="sec-vis-who">Desarrollador<span>Quien administra el servicio</span></div>
-          <div class="sec-vis-what">Como mucho, lo mismo que hay en la base de datos: un bloque cifrado y metadatos. No tiene tu contraseña maestra ni forma de descifrarlo. Instala siempre la versión oficial: una extensión modificada o una actualización con permisos nuevos podría hacer otra cosa.</div>
+          <div class="sec-vis-what">Como mucho, lo mismo que hay en la base de datos: un bloque cifrado, la segunda llave aleatoria y metadatos. No tiene tu contraseña maestra y la segunda llave por sí sola no descifra la bóveda. Instala siempre la versión oficial: una extensión modificada o una actualización con permisos nuevos podría hacer otra cosa.</div>
         </div>
         <div class="sec-vis-row">
           <div class="sec-vis-who">Terceros<span>Analítica, anuncios, rastreo</span></div>
@@ -1601,7 +1601,7 @@
         <section class="card sec-card">
           <div class="card-head" style="padding-left:0;padding-right:0"><h2>Cómo puedes comprobarlo</h2></div>
           <ul class="sec-list">
-            <li><b>Sin bóveda en disco:</b> la bóveda cifrada se trae de la API y solo vive en la memoria de sesión mientras el navegador está abierto; en disco únicamente quedan la sesión de tu cuenta y la clave derivada si activas «Mantener sesión»; si no, nada.</li>
+            <li><b>Sin bóveda en disco:</b> la bóveda cifrada se trae de la API y solo vive en la memoria de sesión mientras el navegador está abierto; en disco únicamente quedan la sesión de tu cuenta y la clave final de la sesión si activas «Mantener sesión»; si no, nada.</li>
             <li><b>Abre DevTools → Red</b> al desbloquear o guardar: no sale ningún dato en claro; solo viaja el bloque cifrado.</li>
             <li><b>Permisos acotados:</b> en <code>chrome://extensions</code> solo verás <code>storage</code>, <code>unlimitedStorage</code>, <code>tabs</code>, <code>alarms</code>, <code>clipboardRead</code> y acceso a <code>https://hub.asyncode.cl</code>.</li>
             <li><b>Código legible:</b> la extensión se distribuye sin ofuscar y no carga código remoto; puedes revisar sus archivos.</li>
@@ -1612,6 +1612,7 @@
           <div class="card-head" style="padding-left:0;padding-right:0"><h2>${AppIcon('triangleAlert', { size: 'nav' })} Límites honestos</h2></div>
           <ul class="sec-list">
             <li><b>Si olvidas la contraseña maestra no hay recuperación posible.</b> Ni el desarrollador ni nadie puede descifrar la bóveda.</li>
+            <li><b>La segunda llave no sustituye a tu contraseña maestra:</b> si alguien conoce tu maestra y además accede a tu cuenta o a la base de datos, podría descifrar la bóveda. Dos cuentas con la misma maestra usan llaves y cifrados distintos.</li>
             <li><b>La pista se guarda sin cifrar</b> y se muestra en la pantalla de bloqueo: no escribas en ella datos sensibles.</li>
             <li><b>La copia JSON exportada va en claro:</b> guárdala en un lugar seguro y bórrala cuando termines.</li>
             <li><b>Un dispositivo desbloqueado o comprometido</b> puede exponer lo que se muestra en pantalla. Bloquea la bóveda al terminar.</li>

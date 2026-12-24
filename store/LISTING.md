@@ -24,8 +24,8 @@ Copia estos textos en la pestaña **Store listing** y en **Privacy practices** d
 AsyncVault es un gestor de contraseñas que cifra tu bóveda en tu propio dispositivo antes de enviarla a tu cuenta. Tu contraseña maestra nunca se envía ni se guarda en un servidor: ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas, notas, contactos, passkeys ni documentos.
 
 CIFRADO EN TU DISPOSITIVO
-- Cifrado AES-256-GCM con clave derivada de tu contraseña maestra mediante PBKDF2-SHA256 (310 000 iteraciones y sal aleatoria).
-- La bóveda se guarda cifrada en tu cuenta AsyncVault a través de su API; tu contraseña maestra nunca sale de tu dispositivo.
+- Cifrado AES-256-GCM con clave derivada de tu contraseña maestra mediante PBKDF2-SHA256 (310 000 iteraciones y sal aleatoria) y combinada con una segunda llave aleatoria de 32 bytes por bóveda que custodia el servidor mediante HKDF-SHA256: hacen falta ambas.
+- La bóveda se guarda cifrada en tu cuenta AsyncVault a través de su API; tu contraseña maestra nunca sale de tu dispositivo. Dos cuentas con la misma contraseña maestra usan llaves y cifrados distintos.
 - Sin analítica, sin publicidad, sin rastreadores de terceros y sin código remoto: fuentes, iconos y estilos van incluidos en la extensión.
 
 GUARDA TODO EN UN SOLO LUGAR
@@ -40,8 +40,8 @@ RELLENA TUS INICIOS DE SESIÓN
 
 CUENTA Y SINCRONIZACIÓN ENTRE DISPOSITIVOS
 - Tu cuenta AsyncVault es la fuente de verdad: accede a tu bóveda cifrada desde cualquier dispositivo con la misma cuenta.
-- El servidor solo recibe bloques cifrados y metadatos mínimos; nunca tu contraseña maestra ni datos en claro.
-- La bóveda no se guarda en disco: vive en la memoria de sesión del navegador mientras está abierta. En disco solo quedan la sesión de cuenta y la clave derivada si activas «Mantener sesión»; sin esa opción, no queda nada local.
+- El servidor solo recibe bloques cifrados, la segunda llave aleatoria de cada bóveda (que solo se entrega a una sesión autenticada) y metadatos mínimos; nunca tu contraseña maestra ni datos en claro.
+- La bóveda no se guarda en disco: vive en la memoria de sesión del navegador mientras está abierta. En disco solo quedan la sesión de cuenta y la clave final de la sesión si activas «Mantener sesión»; sin esa opción, no queda nada local.
 - Recuperación de cuenta por correo: envía una contraseña temporal de cuenta (nunca la contraseña maestra de la bóveda). Debes cambiarla al ingresar.
 
 SEGURIDAD VERIFICABLE
@@ -50,6 +50,7 @@ SEGURIDAD VERIFICABLE
 
 LÍMITES HONESTOS
 - Si olvidas tu contraseña maestra, no hay recuperación posible.
+- La segunda llave no sustituye a tu contraseña maestra: si alguien conoce tu maestra y además accede a tu cuenta o a la base de datos, podría descifrar la bóveda.
 - La pista opcional se guarda sin cifrar.
 - Las copias exportadas van en claro; guárdalas en un lugar seguro.
 - Un dispositivo desbloqueado o comprometido puede exponer lo que muestre en pantalla.
@@ -78,12 +79,12 @@ AsyncVault es una bóveda de contraseñas y datos sensibles que cifra todo en el
 
 | Permiso | Justificación |
 | --- | --- |
-| `storage` | Mantener en la memoria de sesión del navegador la sesión de cuenta, la bóveda, los ajustes y el idioma. Solo si el usuario activa «Mantener sesión» se guardan en disco la sesión de cuenta y la clave derivada (nunca la bóveda). |
+| `storage` | Mantener en la memoria de sesión del navegador la sesión de cuenta, la bóveda, los ajustes y el idioma. Solo si el usuario activa «Mantener sesión» se guardan en disco la sesión de cuenta y la clave final de la sesión (nunca la bóveda). |
 | `unlimitedStorage` | La bóveda puede incluir documentos y archivos cifrados adjuntos grandes. |
 | `tabs` | Localizar la pestaña activa para ofrecer y rellenar credenciales en el sitio actual cuando el usuario lo solicita. |
 | `alarms` | Programar el bloqueo automático de la bóveda tras inactividad. |
 | `clipboardRead` | Solo se usa para comparar el portapapeles con la contraseña recién copiada y vaciarlo tras el tiempo configurado. El contenido leído no se transmite ni se almacena. |
-| Host `https://hub.asyncode.cl/*` | Comunicación con la API de cuenta y almacenamiento cifrado de AsyncVault; la bóveda viaja cifrada. |
+| Host `https://hub.asyncode.cl/*` | Comunicación con la API de cuenta y almacenamiento cifrado de AsyncVault; la bóveda viaja cifrada y la API custodia la segunda llave aleatoria de la bóveda, que solo entrega a una sesión autenticada. |
 | Content script en `http://*/*` y `https://*/*` | Detectar campos de usuario/contraseña y mostrar la tarjeta de relleno en la página. Solo rellena tras una acción del usuario. No recopila ni transmite el historial de navegación ni el contenido de las páginas. |
 
 ## Privacy practices · código remoto
@@ -95,7 +96,7 @@ AsyncVault es una bóveda de contraseñas y datos sensibles que cifra todo en el
 Declara en el dashboard únicamente lo que realmente se trata, sin marcar «vender» ni «fines no relacionados»:
 
 - **Información personal**: nombre y correo electrónico de la cuenta AsyncVault.
-- **Información de autenticación**: contraseña de cuenta (hash bcrypt en el servidor) y credenciales de la bóveda (cifradas en el cliente).
+- **Información de autenticación**: contraseña de cuenta (hash bcrypt en el servidor), segunda llave aleatoria de la bóveda (64 hex en el servidor, combinada en el cliente con la contraseña maestra) y credenciales de la bóveda (cifradas en el cliente).
 - **Información financiera y de pago**: tarjetas que el usuario decida guardar en su bóveda (cifradas en el cliente; el servidor solo ve texto cifrado).
 - **Contenido del usuario**: notas, contactos, passkeys y documentos que el usuario guarde (cifrados en el cliente).
 - **Contenido del sitio web**: se procesa localmente en la página para rellenar credenciales; no se envía al servidor ni se usa para otra finalidad.

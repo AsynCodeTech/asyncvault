@@ -1,16 +1,18 @@
 /* AsyncVault · service worker (extensión de contraseñas de Asyncode)
  * - La API de AsyncVault (orquestada por Asyncode Hub, con su propia base de
  *   datos) es la única fuente de verdad y almacenamiento de la bóveda cifrada.
- *   El servidor solo recibe datos cifrados (AES-256-GCM).
+ *   El servidor solo recibe datos cifrados (AES-256-GCM) y custodia la segunda
+ *   llave aleatoria de la bóveda, que se combina en el cliente con la derivada
+ *   de la contraseña maestra (HKDF-SHA256): hacen falta ambas.
  * - La bóveda, sus metadatos y los ajustes viven únicamente en
  *   chrome.storage.session (memoria del navegador, nunca en disco) y se traen
  *   de la API al iniciar sesión; cada cambio se envía a la API.
- * - Mantiene la clave derivada solo en memoria mientras hay sesión abierta.
+ * - Mantiene la clave final combinada solo en memoria mientras hay sesión abierta.
  *   La sesión sobrevive a la suspensión del service worker en
  *   chrome.storage.session y se borra al bloquear, al caducar por inactividad,
  *   al cerrar sesión o al cerrar el navegador.
  * - Si el usuario activa «Mantener sesión», se conservan en chrome.storage.local
- *   de este dispositivo únicamente la sesión de cuenta y la clave derivada
+ *   de este dispositivo únicamente la sesión de cuenta y la clave final
  *   (nunca la bóveda) y no caduca por inactividad ni al reiniciar el navegador
  *   (se borra al bloquear, desactivar la opción, cerrar sesión o borrar la bóveda).
  *   Sin esa opción, en disco no queda nada: todo vive en chrome.storage.session.
@@ -23,7 +25,7 @@ const DEFAULT_CLOUD_URL = (typeof __VP_DEFAULT_CLOUD_URL__ !== 'undefined' && __
 /* La bóveda, sus metadatos, los ajustes y la sesión de cuenta viven SOLO en
  * chrome.storage.session (memoria del navegador, nunca en disco). Se traen de
  * la API al iniciar sesión y cada cambio se envía a la API; al cerrar sesión se
- * borran. En disco solo se conservan «vpKeepSession» (clave derivada) y el
+ * borran. En disco solo se conservan «vpKeepSession» (clave final) y el
  * token «vpCloud» cuando el usuario activa «Mantener sesión»; sin esa opción,
  * en disco no queda ningún dato de AsyncVault. */
 const SESSION_STATE_KEYS = new Set(['meta', 'vault', 'settings', 'lang', 'welcomeSeen', 'vpCloud']);

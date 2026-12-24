@@ -161,9 +161,14 @@ function createMockApi() {
       }
       const when = stamp();
       const prev = user.vault || {};
+      const incomingKey = body.server_key == null ? '' : String(body.server_key).trim().toLowerCase();
+      if (prev.server_key && incomingKey !== prev.server_key) {
+        return error(res, 409, 'La segunda llave de la bóveda no coincide.', { vault: JSON.parse(JSON.stringify(prev)) });
+      }
       user.vault = {
         id: body.id, user_id: user.id, version: 4, kdf: body.kdf || 'PBKDF2-SHA256', iterations: Number(body.iterations) || 310000,
         salt: body.salt, verifier: body.verifier, hint: body.hint || '', name: body.name || '', blob: body.blob || '',
+        server_key: prev.server_key || incomingKey,
         data: body.data || {}, count: Number(body.count) || 0,
         created_at: prev.created_at || when, updated_at: when,
       };
@@ -1214,6 +1219,7 @@ await step('AsyncVault: sincronizar y comprobar que la API guarda la bóveda cif
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.ok(body.data.vault && body.data.vault.data && body.data.vault.data.version === 4, 'JSONB cifrado v4 en el servidor');
+  assert.match(body.data.vault.server_key || '', /^[0-9a-f]{64}$/, 'la API guarda la segunda llave aleatoria de la bóveda');
   assert.ok(body.data.vault.data.passwords && Object.keys(body.data.vault.data.passwords).length === 1, 'credencial cifrada en la sección passwords');
   const raw = JSON.stringify(body.data.vault.data);
   assert.ok(!raw.includes(MASTER) && !raw.includes('S3creta-Google-77!') && !raw.includes('ada@gmail.com'), 'el servidor no ve datos en claro');

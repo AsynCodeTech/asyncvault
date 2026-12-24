@@ -707,8 +707,12 @@
 /* ---- lib/crypto.js ---- */
 /* AsyncVault · primitivas criptográficas (WebCrypto, sin dependencias)
  *
- * - Contraseña maestra -> clave con PBKDF2-SHA256 (310 000 iteraciones) + sal aleatoria.
- * - Verificador para comprobar la maestra (y detectar si está configurada) sin revelar la clave.
+ * - Contraseña maestra -> clave maestra con PBKDF2-SHA256 (310 000 iteraciones) + sal aleatoria.
+ * - Segunda llave aleatoria por bóveda, almacenada en el servidor y obtenida
+ *   solo con la sesión de cuenta autenticada. La clave final de la bóveda es
+ *   HKDF-SHA256(clave maestra, segunda llave): hacen falta ambas para cifrar o
+ *   descifrar. Sin segunda llave (bóvedas antiguas) se usa solo la maestra.
+ * - Verificador para comprobar la contraseña maestra sin revelar la clave.
  * - Bóveda v4 (y v3 mientras se migra): cada campo se cifra por separado con
  *   AES-256-GCM, IV aleatorio y AAD que incluye bóveda/sección/id/campo (así
  *   se actualiza solo un campo de su sección JSONB). También se usa para el
@@ -776,6 +780,43 @@
     );
   }
 
+  /** Segunda llave aleatoria (32 bytes en hexadecimal) que custodia el servidor. */
+  const SERVER_KEY_BYTES = 32;
+  function generateServerKey() {
+    return hex(randomBytes(SERVER_KEY_BYTES));
+  }
+
+  function isValidServerKey(value) {
+    return typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value.trim());
+  }
+
+  /** Combina la clave derivada de la maestra con la segunda llave del servidor.
+   *  HKDF-SHA256 usa la segunda llave como sal: la clave final cambia aunque dos
+   *  cuentas usen la misma contraseña maestra. */
+  async function combineKey(masterKey, serverKeyHexOrBytes) {
+    const salt = typeof serverKeyHexOrBytes === 'string' ? fromHex(serverKeyHexOrBytes.trim()) : serverKeyHexOrBytes;
+    if (!salt || salt.length !== SERVER_KEY_BYTES) throw new Error('La segunda llave de la bóveda no es válida.');
+    const raw = new Uint8Array(await crypto.subtle.exportKey('raw', masterKey));
+    const ikm = await crypto.subtle.importKey('raw', raw, 'HKDF', false, ['deriveKey']);
+    return crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: HASH, salt, info: enc.encode('asyncvault:vault-key:v1') },
+      ikm,
+      { name: 'AES-GCM', length: 256 },
+      true,
+      ['encrypt', 'decrypt'],
+    );
+  }
+
+  /** Clave AES-GCM de la bóveda: combina la maestra con la segunda llave si existe.
+   *  Sin segunda llave mantiene la derivación clásica para leer bóvedas antiguas. */
+  async function deriveVaultKey(passphrase, saltHexOrBytes, iterations, serverKey) {
+    const master = await deriveKey(passphrase, saltHexOrBytes, iterations);
+    const second = typeof serverKey === 'string' ? serverKey.trim() : '';
+    if (!second) return master;
+    if (!isValidServerKey(second)) throw new Error('La segunda llave de la bóveda no es válida.');
+    return combineKey(master, second);
+  }
+
   /** Comprobante de la clave derivada: cifra un texto fijo y guarda IV||ciphertext.
    *  Con la maestra correcta se descifra y coincide; con otra, AES-GCM falla al autenticar. */
   const VERIFIER_TEXT = 'vaultpass:verifier:v1';
@@ -816,7 +857,11 @@
     return JSON.parse(dec.decode(plain));
   }
 
-  root.VPCrypto = { ITERATIONS, HASH, randomBytes, hex, fromHex, toB64, fromB64, deriveKey, makeVerifier, verify, encrypt, decrypt };
+  root.VPCrypto = {
+    ITERATIONS, HASH, SERVER_KEY_BYTES, randomBytes, hex, fromHex, toB64, fromB64,
+    deriveKey, generateServerKey, isValidServerKey, combineKey, deriveVaultKey,
+    makeVerifier, verify, encrypt, decrypt,
+  };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 /* ---- lib/vault.js ---- */
@@ -886,6 +931,12 @@
     if (/[0-9]/.test(s)) pool += 10;
     if (/[^a-zA-Z0-9]/.test(s)) pool += 33;
     return s.length * Math.log2(Math.max(pool, 2));
+  }
+
+  /** Normaliza la segunda llave que entrega la API (64 hex = 32 bytes). */
+  function normalizeServerKey(value) {
+    const key = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    return VPCrypto.isValidServerKey(key) ? key : '';
   }
 
   function createVaultActions(env) {
@@ -1483,6 +1534,7 @@
       const basePayload = {
         id: raw.id, kdf: raw.kdf || 'PBKDF2-SHA256', iterations: raw.iterations || VPCrypto.ITERATIONS,
         salt: raw.salt || meta.salt, verifier: meta.verifier, hint: meta.hint || '', name: meta.name || '',
+        server_key: normalizeServerKey(raw.serverKey) || normalizeServerKey(meta.serverKey),
         count: raw.count || 0,
       };
       const sentRev = raw.rev || 0;
@@ -1592,6 +1644,16 @@
       if (sync.baseUpdatedAt && !force) payload.base_updated_at = sync.baseUpdatedAt;
       let r = await cloud.putVault(payload);
       if (!r.ok && r.status === 409 && r.body && r.body.vault) {
+        // Otra sesión/dispositivo ya fijó una segunda llave distinta (p. ej.
+        // migró la misma bóveda antigua a la vez): no insistimos con la
+        // nuestra; bajamos la versión migrada y pedimos desbloquear de nuevo.
+        const conflictKey = normalizeServerKey(r.body.vault.server_key);
+        const sentKey = normalizeServerKey(payload.server_key);
+        if (conflictKey && conflictKey !== sentKey) {
+          const pulled = await pullFromCloud({ force: true });
+          if (pulled.ok && pulled.changed) return { ok: true, pulled: true, locked: !!pulled.locked, updatedAt: sync.remoteUpdatedAt };
+          return { ok: false, error: r.error || 'La segunda llave de la bóveda no coincide.' };
+        }
         if (force) {
           delete payload.base_updated_at;
           r = await cloud.putVault(payload);
@@ -1665,7 +1727,7 @@
     }
 
     /** Descarga la bóveda del servidor si es más nueva (o si no hay copia en sesión). Devuelve si cambió. */
-    async function pullFromCloud() {
+    async function pullFromCloud({ force = false } = {}) {
       if (!cloud) return { ok: false, changed: false };
       const acc = await cloud.account();
       if (!acc.signedIn || !(await cloud.isConfigured())) return { ok: false, changed: false };
@@ -1693,7 +1755,7 @@
       const remoteMs = remote.updated_at ? (Date.parse(remote.updated_at) || Number(remote.updated_at) || 0) : (Number(remote.updated_at) || 0);
       const local = await getVaultRaw();
       const localMeta = await getMeta();
-      if (local && localMeta && local.id === remote.id) {
+      if (!force && local && localMeta && local.id === remote.id) {
         const localBase = Number(local.remoteUpdatedAt) || 0;
         // El servidor no tiene nada más nuevo que nuestra última sincronización.
         if (remoteMs <= localBase) {
@@ -1707,13 +1769,14 @@
           return { ok: true, changed: false, pushPending: true };
         }
       }
+      const serverKey = normalizeServerKey(remote.server_key);
       const meta = {
         id: remote.id, version: remote.version || 1, kdf: remote.kdf || 'PBKDF2-SHA256', iterations: remote.iterations || VPCrypto.ITERATIONS,
-        salt: remote.salt, verifier: remote.verifier, hint: remote.hint || '', name: remote.name || '', email: (acc.user && acc.user.email) || '',
+        salt: remote.salt, serverKey, verifier: remote.verifier, hint: remote.hint || '', name: remote.name || '', email: (acc.user && acc.user.email) || '',
         createdAt: remote.created_at ? Date.parse(remote.created_at) : now(),
       };
       const raw = {
-        id: remote.id, salt: remote.salt, kdf: meta.kdf, iterations: meta.iterations, verifier: remote.verifier,
+        id: remote.id, salt: remote.salt, serverKey, kdf: meta.kdf, iterations: meta.iterations, verifier: remote.verifier,
         createdAt: meta.createdAt, updatedAt: remoteMs || now(), remoteUpdatedAt: remoteMs,
         remoteUpdatedAtIso: remote.updated_at || null,
         count: remote.count || 0, dirty: false, pending: null, pendingFull: false,
@@ -1898,6 +1961,13 @@
       }
       const meta = await getMeta();
       if (!sess || !meta || sess.metaId !== meta.id || !sess.keyJwk) return null;
+      // Si la bóveda cambió de llave/verificador (p. ej. al activar la segunda
+      // llave), la clave persistida de este equipo ya no sirve.
+      if (sess.verifier && meta.verifier && sess.verifier !== meta.verifier) {
+        await storage.removeLocal([KEEP_SESSION_KEY]);
+        await storage.clearSession();
+        return null;
+      }
       if (!keep && now() - sess.lastActivity > (await autoLockMs())) {
         await hardLock('inactividad');
         mem.autoLocked = true;
@@ -1913,7 +1983,7 @@
     async function persistSession(key) {
       const jwk = await crypto.subtle.exportKey('jwk', key);
       const meta = await getMeta();
-      const data = { metaId: meta.id, keyJwk: jwk, lastActivity: mem.lastActivity, createdAt: now() };
+      const data = { metaId: meta.id, keyJwk: jwk, verifier: meta.verifier || '', lastActivity: mem.lastActivity, createdAt: now() };
       await storage.setSession(data);
       if (await isKeepSignedIn()) {
         // «Mantener sesión»: conserva la clave de sesión en este dispositivo para
@@ -1940,7 +2010,7 @@
       if (t - mem.lastActivity < 1000 && mem.alarmAt && mem.alarmAt > t) return;
       mem.lastActivity = t;
       const meta = await getMeta();
-      await storage.setSession({ metaId: meta.id, keyJwk: await crypto.subtle.exportKey('jwk', mem.key), lastActivity: mem.lastActivity, createdAt: now() });
+      await storage.setSession({ metaId: meta.id, keyJwk: await crypto.subtle.exportKey('jwk', mem.key), verifier: meta.verifier || '', lastActivity: mem.lastActivity, createdAt: now() });
       mem.alarmAt = t + (await autoLockMs());
       await setAlarm(ALARM, mem.alarmAt);
     }
@@ -2009,9 +2079,12 @@
         if (!(await cloud.isConfigured())) return { ok: false, error: 'Configura la URL del servidor de AsyncVault.' };
       }
       const salt = VPCrypto.hex(VPCrypto.randomBytes(16));
-      const key = await VPCrypto.deriveKey(pw, salt);
+      // Segunda llave aleatoria de esta bóveda: se guarda en la API y se
+      // combina con la derivada de la maestra para obtener la clave final.
+      const serverKey = VPCrypto.generateServerKey();
+      const key = await VPCrypto.deriveVaultKey(pw, salt, VPCrypto.ITERATIONS, serverKey);
       const meta = {
-        id: randomId(), version: 4, kdf: 'PBKDF2-SHA256', iterations: VPCrypto.ITERATIONS, salt,
+        id: randomId(), version: 4, kdf: 'PBKDF2-SHA256', iterations: VPCrypto.ITERATIONS, salt, serverKey,
         verifier: await VPCrypto.makeVerifier(key),
         hint: String(hint || '').trim().slice(0, 80),
         name: String(name || '').trim().slice(0, 60), email: String(email || '').trim().slice(0, 120),
@@ -2022,7 +2095,7 @@
       mem.lastActivity = now();
       mem.failCount = 0; mem.cooldownUntil = 0;
       const raw = {
-        id: meta.id, salt, createdAt: now(), updatedAt: now(), count: 0, rev: 1,
+        id: meta.id, salt, serverKey, createdAt: now(), updatedAt: now(), count: 0, rev: 1,
         data: await initialV4Data(key, meta.id), dirty: false, pending: null, pendingFull: false,
       };
       await storage.setLocal({ meta, vault: raw });
@@ -2044,6 +2117,63 @@
       return { ok: true, meta: { name: meta.name, email: meta.email }, cloud: cloudRes ? { synced: !!cloudRes.ok, pulled: !!cloudRes.pulled, error: cloudRes.error || '' } : undefined };
     }
 
+    async function decryptRawWithKey(raw, key) {
+      if (!raw) return null;
+      if (isV4Data(raw.data)) return decryptV4Data(raw.data, key, raw.id);
+      if (isV3Data(raw.data)) return decryptV3Data(raw.data, key, raw.id);
+      if (raw.blob) return normalizeContainer(await VPCrypto.decrypt(raw.blob, key, VAULT_AAD_PREFIX + ':' + raw.id));
+      return normalizeContainer({ items: [], trash: [], folders: [] });
+    }
+
+    /**
+     * Bóvedas anteriores sin segunda llave: al desbloquear con la maestra se
+     * genera una llave aleatoria, se combina con la derivada y se recifra la
+     * bóveda completa. Si la API no confirma, se revierte y la sesión sigue
+     * funcionando con el esquema anterior (se reintenta al siguiente desbloqueo).
+     */
+    async function upgradeLegacyVault(meta, legacyKey) {
+      const raw = await getVaultRaw();
+      if (!raw) return { ok: true, key: legacyKey };
+      let container;
+      try { container = await decryptRawWithKey(raw, legacyKey); }
+      catch { return { ok: true, key: legacyKey, error: 'No se pudo leer la bóveda para activar la segunda llave.' }; }
+      const serverKey = VPCrypto.generateServerKey();
+      const newKey = await VPCrypto.combineKey(legacyKey, serverKey);
+      const newVerifier = await VPCrypto.makeVerifier(newKey);
+      const built = await buildV4Data(container, null, null, newKey, raw.id);
+      const prevMeta = meta ? cloneJson(meta) : null;
+      const prevRaw = cloneJson(raw);
+      const prevCache = mem.cache;
+      const prevSync = { dirty: sync.dirty, remoteUpdatedAt: sync.remoteUpdatedAt, baseUpdatedAt: sync.baseUpdatedAt, lastSync: sync.lastSync, error: sync.error };
+      const iterations = meta.iterations || raw.iterations || VPCrypto.ITERATIONS;
+      const newMeta = Object.assign({}, meta, { serverKey, verifier: newVerifier, version: 4, kdf: meta.kdf || 'PBKDF2-SHA256', iterations });
+      const newRaw = Object.assign({}, raw, {
+        serverKey, verifier: newVerifier, salt: meta.salt, kdf: newMeta.kdf, iterations,
+        data: built.data, version: 4, rev: (raw.rev || 0) + 1, updatedAt: now(), count: container.items.length,
+        dirty: true, pending: null, pendingFull: true,
+      });
+      delete newRaw.blob;
+      mem.meta = newMeta;
+      mem.key = newKey;
+      sync.dirty = true;
+      await storage.setLocal({ meta: newMeta, vault: newRaw });
+      setCache(newRaw, cloneContainer(container));
+      const pushed = cloud ? await pushNow() : { ok: false, error: 'La nube no está disponible.' };
+      if (pushed && pushed.ok && !pushed.locked && !pushed.pulled) return { ok: true, key: newKey, migrated: true };
+      if (pushed && (pushed.locked || pushed.pulled)) {
+        // La bóveda cambió en la API o se volvió a bloquear: no pisamos la copia remota.
+        await hardLock('migracion');
+        return { ok: false, locked: true, error: 'La bóveda cambió en AsyncVault mientras se activaba la segunda llave. Vuelve a introducir tu contraseña maestra.' };
+      }
+      // Sin conexión/error: restauramos el estado anterior y seguimos con la llave derivada clásica.
+      mem.meta = prevMeta;
+      mem.key = legacyKey;
+      mem.cache = prevCache;
+      Object.assign(sync, prevSync);
+      await storage.setLocal({ meta: prevMeta, vault: prevRaw });
+      return { ok: true, key: legacyKey, error: (pushed && pushed.error) || '' };
+    }
+
     async function unlock(passphrase) {
       const meta = await getMeta();
       if (!meta) return { ok: false, error: 'Todavía no hay ninguna bóveda configurada.' };
@@ -2052,7 +2182,9 @@
         return { ok: false, error: `Demasiados intentos fallidos. Espera ${Math.ceil((mem.cooldownUntil - t) / 1000)} s.`, cooldownUntil: mem.cooldownUntil };
       }
       mem.cooldownUntil = 0;
-      const key = await VPCrypto.deriveKey(passphrase, meta.salt);
+      const serverKey = normalizeServerKey(meta.serverKey);
+      const masterKey = await VPCrypto.deriveKey(passphrase, meta.salt, meta.iterations || VPCrypto.ITERATIONS);
+      const key = serverKey ? await VPCrypto.combineKey(masterKey, serverKey) : masterKey;
       const ok = await VPCrypto.verify(key, meta.verifier);
       if (!ok) {
         mem.failCount += 1;
@@ -2067,7 +2199,14 @@
       mem.key = key;
       mem.lastActivity = t;
       mem.failCount = 0; mem.cooldownUntil = 0;
-      await persistSession(key);
+      let finalKey = key;
+      if (!serverKey) {
+        const upgraded = await upgradeLegacyVault(meta, key);
+        if (!upgraded.ok) return upgraded;
+        finalKey = upgraded.key || key;
+        mem.key = finalKey;
+      }
+      await persistSession(finalKey);
       return { ok: true, meta: { name: meta.name || '', email: meta.email || '' } };
     }
 
@@ -2740,13 +2879,15 @@
      * aún no tiene ninguna) y la deja desbloqueada. La contraseña maestra la
      * valida el verificador igual que en `unlock`.
      */
-    async function importRemote({ passphrase, salt, iterations, verifier, id, blob, data: remoteData, hint, name, email, remoteUpdatedAt }) {
+    async function importRemote({ passphrase, salt, iterations, verifier, id, blob, data: remoteData, hint, name, email, remoteUpdatedAt, serverKey: remoteServerKey }) {
       if (await getMeta()) return { ok: false, error: 'La bóveda ya está configurada.' };
       const t = now();
       if (mem.cooldownUntil > t) {
         return { ok: false, error: `Demasiados intentos fallidos. Espera ${Math.ceil((mem.cooldownUntil - t) / 1000)} s.`, cooldownUntil: mem.cooldownUntil };
       }
-      const key = await VPCrypto.deriveKey(passphrase, salt, iterations);
+      const serverKey = normalizeServerKey(remoteServerKey);
+      const masterKey = await VPCrypto.deriveKey(passphrase, salt, iterations);
+      const key = serverKey ? await VPCrypto.combineKey(masterKey, serverKey) : masterKey;
       if (!(await VPCrypto.verify(key, verifier))) {
         mem.failCount += 1;
         if (mem.failCount >= MAX_FAILS) {
@@ -2764,24 +2905,30 @@
         else container = normalizeContainer({ items: [], trash: [], folders: [] });
       } catch { await hardLock(); return { ok: false, locked: true, error: 'No se pudo descifrar la bóveda.' }; }
       const createdAt = Number(new Date()) || t;
+      // Bóveda antigua sin segunda llave: se migra aquí mismo con una llave
+      // nueva y se recifra todo; si la subida falla no se guarda nada local.
+      const upgraded = !serverKey;
+      const finalServerKey = upgraded ? VPCrypto.generateServerKey() : serverKey;
+      const finalKey = upgraded ? await VPCrypto.combineKey(masterKey, finalServerKey) : key;
+      const finalVerifier = upgraded ? await VPCrypto.makeVerifier(finalKey) : verifier;
       const meta = {
-        id, version: remoteV4 ? 4 : (isV3Data(remoteData) ? 3 : 1), kdf: 'PBKDF2-SHA256', iterations: iterations || VPCrypto.ITERATIONS, salt,
-        verifier, hint: String(hint || '').slice(0, 80), name: String(name || '').slice(0, 60),
+        id, version: 4, kdf: 'PBKDF2-SHA256', iterations: iterations || VPCrypto.ITERATIONS, salt, serverKey: finalServerKey,
+        verifier: finalVerifier, hint: String(hint || '').slice(0, 80), name: String(name || '').slice(0, 60),
         email: String(email || '').slice(0, 120), createdAt,
       };
       const remoteMs = b64TimestampMs(remoteUpdatedAt);
       const remoteIso = typeof remoteUpdatedAt === 'string' ? remoteUpdatedAt : isoFromMs(remoteMs);
       const raw = {
-        id: meta.id, salt, kdf: meta.kdf, iterations: meta.iterations, verifier, createdAt, updatedAt: now(),
+        id: meta.id, salt, serverKey: finalServerKey, kdf: meta.kdf, iterations: meta.iterations, verifier: finalVerifier, createdAt, updatedAt: now(),
         remoteUpdatedAt: remoteMs, remoteUpdatedAtIso: remoteIso, count: container.items.length,
         rev: 1, dirty: false, pending: null, pendingFull: false,
       };
-      if (remoteV4) {
+      if (remoteV4 && !upgraded) {
         raw.data = remoteData;
       } else {
-        // Bóveda remota v3/blob: se reconstruye en v4 (cifrado nuevo) y se
-        // programa la subida completa para actualizar el servidor.
-        const built = await buildV4Data(container, null, null, key, id);
+        // v3/blob o bóveda antigua sin segunda llave: se reconstruye en v4 con
+        // la llave final y se programa la subida completa para actualizar el servidor.
+        const built = await buildV4Data(container, null, null, finalKey, id);
         raw.data = built.data;
         raw.rev = 2;
         raw.dirty = true;
@@ -2790,8 +2937,8 @@
       }
       await storage.setLocal({ meta, vault: raw });
       setCache(raw, cloneContainer(container));
-      mem.meta = meta; mem.key = key; mem.lastActivity = t; mem.failCount = 0; mem.cooldownUntil = 0;
-      await persistSession(key);
+      mem.meta = meta; mem.key = finalKey; mem.lastActivity = t; mem.failCount = 0; mem.cooldownUntil = 0;
+      await persistSession(finalKey);
       sync.dirty = !!raw.dirty; sync.remoteUpdatedAt = remoteIso || remoteUpdatedAt || null; sync.baseUpdatedAt = sync.remoteUpdatedAt; sync.error = '';
       if (raw.dirty && cloud) {
         const pushed = await pushNow();
@@ -3287,16 +3434,18 @@
 /* AsyncVault · service worker (extensión de contraseñas de Asyncode)
  * - La API de AsyncVault (orquestada por Asyncode Hub, con su propia base de
  *   datos) es la única fuente de verdad y almacenamiento de la bóveda cifrada.
- *   El servidor solo recibe datos cifrados (AES-256-GCM).
+ *   El servidor solo recibe datos cifrados (AES-256-GCM) y custodia la segunda
+ *   llave aleatoria de la bóveda, que se combina en el cliente con la derivada
+ *   de la contraseña maestra (HKDF-SHA256): hacen falta ambas.
  * - La bóveda, sus metadatos y los ajustes viven únicamente en
  *   chrome.storage.session (memoria del navegador, nunca en disco) y se traen
  *   de la API al iniciar sesión; cada cambio se envía a la API.
- * - Mantiene la clave derivada solo en memoria mientras hay sesión abierta.
+ * - Mantiene la clave final combinada solo en memoria mientras hay sesión abierta.
  *   La sesión sobrevive a la suspensión del service worker en
  *   chrome.storage.session y se borra al bloquear, al caducar por inactividad,
  *   al cerrar sesión o al cerrar el navegador.
  * - Si el usuario activa «Mantener sesión», se conservan en chrome.storage.local
- *   de este dispositivo únicamente la sesión de cuenta y la clave derivada
+ *   de este dispositivo únicamente la sesión de cuenta y la clave final
  *   (nunca la bóveda) y no caduca por inactividad ni al reiniciar el navegador
  *   (se borra al bloquear, desactivar la opción, cerrar sesión o borrar la bóveda).
  *   Sin esa opción, en disco no queda nada: todo vive en chrome.storage.session.
@@ -3309,7 +3458,7 @@ const DEFAULT_CLOUD_URL = (typeof __VP_DEFAULT_CLOUD_URL__ !== 'undefined' && __
 /* La bóveda, sus metadatos, los ajustes y la sesión de cuenta viven SOLO en
  * chrome.storage.session (memoria del navegador, nunca en disco). Se traen de
  * la API al iniciar sesión y cada cambio se envía a la API; al cerrar sesión se
- * borran. En disco solo se conservan «vpKeepSession» (clave derivada) y el
+ * borran. En disco solo se conservan «vpKeepSession» (clave final) y el
  * token «vpCloud» cuando el usuario activa «Mantener sesión»; sin esa opción,
  * en disco no queda ningún dato de AsyncVault. */
 const SESSION_STATE_KEYS = new Set(['meta', 'vault', 'settings', 'lang', 'welcomeSeen', 'vpCloud']);
