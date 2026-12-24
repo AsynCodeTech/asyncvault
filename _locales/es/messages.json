@@ -1,0 +1,10 @@
+{
+  "appName": {
+    "message": "AsyncVault · gestor de contraseñas",
+    "description": "Nombre de la extensión"
+  },
+  "appDesc": {
+    "message": "Bóveda cifrada con AES-256-GCM: ni el servidor ni terceros pueden leer tus contraseñas, tarjetas, notas y documentos.",
+    "description": "Descripción corta de la extensión"
+  }
+}

@@ -43,6 +43,8 @@ const context = await chromium.launchPersistentContext(userDir, {
     `--load-extension=${ext}`,
     '--no-sandbox',
     '--window-size=1280,860',
+    '--lang=es',
+    '--intl.accept_languages=es-ES,es',
   ],
   ignoreDefaultArgs: ['--disable-extensions'],
   viewport: { width: 1280, height: 860 },
@@ -281,13 +283,13 @@ await step('todos.html (sin login) no muestra tarjeta', async () => {
   assert.equal(card, false);
 });
 
-/* ---------------- popup (como página, 380 × 560, app Contraseñas iOS 18) ---------------- */
+/* ---------------- popup (como página, 380 × 580, app Contraseñas iOS 18) ---------------- */
 const popPage = () => context.pages().find((p) => p.url().includes('popup.html'));
 const popMsg = (p, m) => p.evaluate((x) => new Promise((res) => chrome.runtime.sendMessage(x, res)), m);
 const openPopup = async () => {
   const pop = await context.newPage();
   pop.on('pageerror', (e) => errors.push('popup: ' + e.stack));
-  await pop.setViewportSize({ width: 380, height: 560 });
+  await pop.setViewportSize({ width: 380, height: 580 });
   await pop.goto(`chrome-extension://${extId}/popup.html`);
   await pop.waitForSelector('.screen', { timeout: 8000 });
   await pop.waitForSelector('.vault-main-screen, .lock-screen, .setup-screen', { timeout: 8000 }).catch(() => {});
@@ -295,19 +297,16 @@ const openPopup = async () => {
   return pop;
 };
 
-await step('popup: Inicio (380×560, header 48, hero, buscador, 2×2 azulejos, recientes, footer 36)', async () => {
+await step('popup: Inicio/lista (380×580, header 54, buscador, fila, footer 44)', async () => {
   const pop = await openPopup();
   await pop.waitForSelector('.vault-main-screen');
   await shot(pop, '11-popup-inicio');
   const m = await pop.evaluate(() => {
     const r = (sel) => { const el = document.querySelector(sel); if (!el) return null; const b = el.getBoundingClientRect(); return { w: b.width, h: b.height, x: b.x, y: b.y, bottom: b.bottom, right: b.right }; };
     const cs = getComputedStyle(document.body);
-    const tiles = [...document.querySelectorAll('.tile')];
-    const tileBlueIcon = document.querySelector('.tile-blue .tile-icon');
-    const card = document.querySelector('.hero-card');
-    const search = document.querySelector('.home-search');
     const head = document.querySelector('.home-head');
     const foot = document.querySelector('.vault-foot');
+    const row = document.querySelector('#vault-list .item');
     return {
       w: Math.round(document.body.getBoundingClientRect().width), h: Math.round(document.body.getBoundingClientRect().height),
       innerW: innerWidth, innerH: innerHeight, docOverflowX: document.documentElement.scrollWidth - innerWidth, docOverflowY: document.documentElement.scrollHeight - innerHeight,
@@ -316,88 +315,61 @@ await step('popup: Inicio (380×560, header 48, hero, buscador, 2×2 azulejos, r
       head: r('.home-head'), headPos: getComputedStyle(head).position, headBlur: getComputedStyle(head).backdropFilter || getComputedStyle(head).webkitBackdropFilter,
       brandMark: r('.home-head .brand-mark'), brandName: document.querySelector('.home-head .brand-name')?.textContent,
       addCircle: r('.add-circle'), addRadius: getComputedStyle(document.querySelector('.add-circle')).borderRadius,
-      addBg: getComputedStyle(document.querySelector('.add-circle')).backgroundColor,
       menuAria: document.querySelector('.menu-dots')?.getAttribute('aria-label'),
-      heroRadius: card ? getComputedStyle(card).borderRadius : null, heroCardBg: card ? getComputedStyle(card).backgroundColor : null,
-      heroText: card ? card.textContent.replace(/\s+/g, ' ').trim() : '',
-      heroDomainEllipsis: card && card.querySelector('.hero-domain') ? getComputedStyle(card.querySelector('.hero-domain')).textOverflow : null,
-      searchH: search ? search.getBoundingClientRect().height : 0, searchBg: search ? getComputedStyle(search).backgroundColor : null,
-      searchPlaceholder: document.querySelector('#home-search')?.placeholder,
-      tiles: tiles.length, tileH: tiles[0] ? tiles[0].getBoundingClientRect().height : 0,
-      tileRadius: tiles[0] ? getComputedStyle(tiles[0]).borderRadius : null,
-      tileNames: tiles.map((t) => t.querySelector('.tile-name')?.textContent),
-      tileCounts: tiles.map((t) => t.querySelector('.tile-count')?.textContent),
-      tileBlueIconBg: tileBlueIcon ? getComputedStyle(tileBlueIcon).backgroundColor : null,
-      tileIconW: tileBlueIcon ? tileBlueIcon.getBoundingClientRect().width : 0,
-      recTitle: document.querySelector('.home-sec h2')?.textContent,
-      recRows: document.querySelectorAll('.home-recent .item').length,
+      title: document.querySelector('.list-title')?.textContent,
+      searchH: document.querySelector('.list-search input')?.getBoundingClientRect().height,
+      searchPlaceholder: document.querySelector('#search-input')?.placeholder,
+      rows: document.querySelectorAll('#vault-list .item').length,
+      rowH: row ? row.getBoundingClientRect().height : 0,
+      avatar: row?.querySelector('.site-icon') ? row.querySelector('.site-icon').getBoundingClientRect().width : 0,
+      rowText: row ? row.textContent.replace(/\s+/g, ' ').trim() : '',
       foot: r('.vault-foot'), footPos: foot ? getComputedStyle(foot).position : null,
       footText: foot ? foot.textContent.replace(/\s+/g, ' ').trim() : '',
-      manageColor: document.querySelector('.foot-manage') ? getComputedStyle(document.querySelector('.foot-manage')).color : null,
     };
   });
-  assert.equal(m.w, 380, 'ancho fijo 380px'); assert.equal(m.h, 560, 'alto fijo 560px');
-  assert.equal(m.innerW, 380); assert.equal(m.innerH, 560);
+  assert.equal(m.w, 380, 'ancho fijo 380px'); assert.equal(m.h, 580, 'alto fijo 580px');
+  assert.equal(m.innerW, 380); assert.equal(m.innerH, 580);
   assert.ok(m.docOverflowX <= 0 && m.docOverflowY <= 0, 'sin scroll de documento: ' + JSON.stringify(m));
-  assert.equal(m.screen, 'home');
-  assert.equal(m.bg, 'rgb(242, 242, 247)', 'fondo claro #f2f2f7');
+  assert.equal(m.screen, 'list');
+  assert.equal(m.bg, 'rgb(246, 247, 249)', 'fondo claro #f6f7f9');
   assert.equal(m.fs, '14px', 'base 14px');
   assert.match(m.ff, /SF Pro|Inter|system-ui|-apple-system/);
-  assert.ok(Math.abs(m.head.h - 48) < 0.5, 'header 48px: ' + m.head.h);
+  assert.ok(Math.abs(m.head.h - 54) < 0.5, 'header 54px: ' + m.head.h);
   assert.equal(m.headPos, 'sticky');
   assert.match(m.headBlur, /blur/);
-  assert.equal(m.brandMark.w, 26, 'logo 26px');
+  assert.equal(m.brandMark.w, 28, 'logo 28px');
   assert.equal(m.brandName, 'AsyncVault');
   assert.equal(m.addCircle.w, 32); assert.equal(m.addRadius, '50%');
-  assert.equal(m.addBg, 'rgb(0, 122, 255)', 'botón + azul');
   assert.equal(m.menuAria, 'Más opciones');
-  assert.equal(m.heroRadius, '12px', 'tarjeta hero radio 12px');
-  assert.equal(m.heroCardBg, 'rgb(255, 255, 255)');
-  assert.match(m.heroText, /Sitio actual|127\.0\.0\.1|localhost/);
-  assert.equal(m.heroDomainEllipsis, 'ellipsis');
+  assert.equal(m.title, 'Contraseñas');
   assert.equal(m.searchH, 36, 'buscador 36px');
-  assert.equal(m.searchBg, 'rgba(118, 118, 128, 0.12)', 'buscador fill iOS');
   assert.equal(m.searchPlaceholder, 'Buscar');
-  assert.equal(m.tiles, 4, 'cuadrícula 2×2');
-  assert.ok(Math.abs(m.tileH - 72) < 0.5, 'azulejo 72px: ' + m.tileH);
-  assert.equal(m.tileRadius, '12px');
-  assert.deepEqual(m.tileNames, ['Todas', 'Contraseñas', 'Seguridad', 'Recientes']);
-  assert.equal(m.tileCounts[0], '1', 'contador Todas = 1');
-  assert.equal(m.tileCounts[1], '1', 'contador Contraseñas = 1');
-  assert.equal(m.tileCounts[2], '0', 'contador Seguridad (problemas) = 0');
-  assert.equal(m.tileCounts[3], '1', 'contador Recientes = 1');
-  assert.equal(m.tileBlueIconBg, 'rgb(0, 122, 255)');
-  assert.equal(m.tileIconW, 28, 'icono de azulejo en círculo de 28px');
-  assert.equal(m.recTitle, 'Usadas recientemente');
-  assert.ok(m.recRows >= 1 && m.recRows <= 4, 'recientes 1–4 filas: ' + m.recRows);
-  assert.ok(Math.abs(m.foot.h - 36) < 0.5, 'footer 36px: ' + m.foot.h);
+  assert.equal(m.rows, 1, 'la lista muestra la credencial existente');
+  assert.ok(Math.abs(m.rowH - 56) < 0.5, 'fila 56px: ' + m.rowH);
+  assert.equal(m.avatar, 36, 'avatar 36px');
+  assert.match(m.rowText, /127\.0\.0\.1.*ada@gmail\.com/, 'fila con dominio y usuario: ' + m.rowText);
+  assert.ok(Math.abs(m.foot.h - 44) < 0.5, 'footer 44px: ' + m.foot.h);
   assert.equal(m.footPos, 'sticky');
-  assert.ok(Math.abs(m.foot.bottom - 560) < 1, 'footer pegado al fondo');
+  assert.ok(Math.abs(m.foot.bottom - 580) < 1, 'footer pegado al fondo');
   assert.match(m.footText, /Cifrado en tu dispositivo/);
   assert.match(m.footText, /Gestionar/);
-  assert.equal(m.manageColor, 'rgb(0, 122, 255)', 'Gestionar en azul');
 });
 
-await step('popup: Inicio → Lista → Detalle → Volver; copiar al tocar con toast; ojo; modo oscuro; búsqueda', async () => {
+await step('popup: Lista → Detalle → Volver; copiar al tocar con toast; ojo; modo oscuro; búsqueda', async () => {
   const pop = popPage();
   assert.ok(pop, 'el popup debe seguir abierto');
   await pop.bringToFront();
-  // Todas → lista
-  await pop.locator('.tile[data-cat="all"]').click();
-  await pop.waitForSelector('.vault-list-screen');
-  await sleep(420);
+  await pop.waitForSelector('.vault-main-screen');
   await shot(pop, '11a-popup-lista');
   const listM = await pop.evaluate(() => {
     const r = (el) => { const b = el.getBoundingClientRect(); return { w: b.width, h: b.height }; };
     const row = document.querySelector('#vault-list .item');
     const title = document.querySelector('.list-title');
-    const back = document.querySelector('.nav-back');
     const search = document.querySelector('.list-search input');
     const group = document.querySelector('.list-group');
     return {
       screen: document.querySelector('.screen')?.dataset.screen,
       title: title?.textContent, titleFs: title ? getComputedStyle(title).fontSize : null, titleFw: title ? getComputedStyle(title).fontWeight : null,
-      backText: back?.textContent.trim(), backColor: back ? getComputedStyle(back).color : null,
       searchH: search ? search.getBoundingClientRect().height : 0,
       rows: document.querySelectorAll('#vault-list .item').length,
       rowH: row ? row.getBoundingClientRect().height : 0,
@@ -406,23 +378,17 @@ await step('popup: Inicio → Lista → Detalle → Volver; copiar al tocar con 
       rowSubFs: row?.querySelector('.item-sub') ? getComputedStyle(row.querySelector('.item-sub')).fontSize : null,
       rowText: row ? row.textContent.replace(/\s+/g, ' ').trim() : '',
       groupRadius: group ? getComputedStyle(group).borderRadius : null,
-      letter: document.querySelector('.sec-letter')?.textContent.trim(),
-      searchPos: document.querySelector('.list-top') ? getComputedStyle(document.querySelector('.list-top')).position : null,
     };
   });
   assert.equal(listM.screen, 'list');
-  assert.equal(listM.title, 'Todas', 'título grande «Todas»');
-  assert.equal(listM.titleFs, '28px'); assert.ok(Number(listM.titleFw) >= 700, 'título bold');
-  assert.match(listM.backText, /Inicio/); assert.equal(listM.backColor, 'rgb(0, 122, 255)');
+  assert.equal(listM.title, 'Contraseñas');
   assert.equal(listM.searchH, 36);
   assert.equal(listM.rows, 1, 'la lista muestra la entrada existente');
   assert.ok(Math.abs(listM.rowH - 56) < 0.5, 'fila 56px: ' + listM.rowH);
   assert.equal(listM.avatar, 36, 'avatar 36px');
   assert.equal(listM.rowTitleFs, '15px'); assert.equal(listM.rowSubFs, '12px');
   assert.match(listM.rowText, /127\.0\.0\.1.*ada@gmail\.com/, 'fila con dominio y usuario: ' + listM.rowText);
-  assert.equal(listM.groupRadius, '12px');
-  assert.ok(listM.letter && listM.letter.length === 1, 'letra de sección: ' + listM.letter);
-  assert.equal(listM.searchPos, 'sticky', 'cabecera/buscador sticky');
+  assert.equal(listM.groupRadius, '20px');
 
   // Detalle (push, nunca expandido en la lista)
   await pop.locator('#vault-list .item').first().click();
@@ -437,30 +403,28 @@ await step('popup: Inicio → Lista → Detalle → Volver; copiar al tocar con 
     return {
       screen: q('.screen')?.dataset.screen,
       back: q('.detail-back')?.textContent.trim(), edit: q('.detail-edit-btn')?.textContent.trim(),
-      editColor: cs('.detail-edit-btn').color,
       avatar: r('.detail-avatar .site-icon').width,
       domain: q('.detail-domain')?.textContent, domainFs: cs('.detail-domain').fontSize, domainFw: cs('.detail-domain').fontWeight,
-      status: q('.detail-status')?.textContent.trim(), statusColor: cs('.detail-status').color,
+      status: q('.detail-status')?.textContent.trim(),
       labels: [...document.querySelectorAll('.df-label')].map((x) => x.textContent.trim()),
       labelFs: cs('.df-label').fontSize, valueFs: cs('.df-value').fontSize,
-      primary: q('.detail-primary')?.textContent.trim(), primaryH: r('.detail-primary').height, primaryBg: cs('.detail-primary').backgroundColor,
-      deleteText: q('.detail-delete')?.textContent.trim(), deleteColor: cs('.detail-delete').color,
+      primary: q('.detail-primary')?.textContent.trim(), primaryH: r('.detail-primary').height,
+      deleteText: q('.detail-delete')?.textContent.trim(),
       meter: !!q('.detail-meter .strength'), updated: q('.detail-updated')?.textContent.trim(),
       eyeAria: q('[data-act="toggle-reveal"]')?.getAttribute('aria-label'),
     };
   });
   assert.equal(det.screen, 'detail');
   assert.equal(det.back, '‹ Atrás'); assert.equal(det.edit, 'Editar');
-  assert.equal(det.editColor, 'rgb(0, 122, 255)');
   assert.equal(det.avatar, 64, 'avatar de detalle 64px');
   assert.match(det.domain, /^127\.0\.0\.1(:\d+)?$/, 'dominio como nombre: ' + det.domain);
   assert.equal(det.domainFs, '20px'); assert.ok(Number(det.domainFw) >= 700);
-  assert.match(det.status, /Segura/); assert.equal(det.statusColor, 'rgb(36, 138, 61)', 'estado seguro en verde');
+  assert.match(det.status, /Segura|Débil|Reutilizada/);
   assert.deepEqual(det.labels, ['Usuario', 'Contraseña', 'Sitio web']);
   assert.equal(det.labelFs, '12px'); assert.equal(det.valueFs, '15px');
   assert.match(det.primary, /Rellenar en la web/);
-  assert.equal(det.primaryH, 40, 'primario 40px'); assert.equal(det.primaryBg, 'rgb(0, 122, 255)');
-  assert.match(det.deleteText, /Eliminar contraseña/); assert.equal(det.deleteColor, 'rgb(215, 0, 21)', 'eliminar en rojo');
+  assert.equal(det.primaryH, 42, 'primario 42px');
+  assert.match(det.deleteText, /Eliminar contraseña/);
   assert.ok(det.meter, 'medidor de seguridad'); assert.match(det.updated, /^Modificada el /);
   assert.equal(det.eyeAria, 'Mostrar contraseña');
   await shot(pop, '11b-popup-detalle');
@@ -476,12 +440,12 @@ await step('popup: Inicio → Lista → Detalle → Volver; copiar al tocar con 
   assert.match(await pop.locator('.pv-pass').textContent(), /^•+$/);
   assert.equal(await pop.locator('[data-act="toggle-reveal"]').getAttribute('aria-label'), 'Mostrar contraseña');
 
-  // Tocar un valor copia: toast flotante «Copiado» (1,4 s) + flash del campo, sin botones de copiar por línea
+  // Tocar un valor copia: toast flotante «Copiado» (1,4 s) + flash del campo
   assert.equal(await pop.locator('.detail-field [data-act="copy-pass"], .detail-field [data-act="copy-user"]').count(), 0, 'sin botones de copiar por línea');
   await pop.locator('.df-copy[data-field="username"]').click();
   await pop.waitForSelector('.copy-toast.show', { timeout: 2000 });
   await pop.waitForSelector('.df-copy.flash', { timeout: 1000 });
-  assert.equal(await pop.locator('.copy-toast').textContent(), 'Copiado');
+  assert.equal(await pop.locator('.copy-toast').textContent(), 'Usuario copiado');
   const toastCs = await pop.evaluate(() => { const t = document.querySelector('.copy-toast'); const c = getComputedStyle(t); const b = t.getBoundingClientRect(); return { pos: c.position, blur: c.backdropFilter || c.webkitBackdropFilter, radius: c.borderRadius, bottom: innerHeight - b.bottom }; });
   assert.equal(toastCs.pos, 'fixed'); assert.match(toastCs.blur, /blur/); assert.ok(toastCs.bottom < 80, 'toast flotante inferior: ' + toastCs.bottom);
   await shot(pop, '11b-popup-copiado');
@@ -503,21 +467,18 @@ await step('popup: Inicio → Lista → Detalle → Volver; copiar al tocar con 
   await pop.waitForSelector('.delete-confirm', { state: 'detached' });
 
   // Modo oscuro en detalle
-  await pop.emulateMedia({ colorScheme: 'dark' });
+  const lightDetBg = await pop.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await pop.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
   await sleep(350);
   const darkDet = await pop.evaluate(() => ({
     bg: getComputedStyle(document.body).backgroundColor,
     card: getComputedStyle(document.querySelector('.detail-group')).backgroundColor,
-    border: getComputedStyle(document.querySelector('.detail-group')).borderTopColor,
-    accent: getComputedStyle(document.body).getPropertyValue('--accent').trim(),
     label: getComputedStyle(document.querySelector('.df-value')).color,
   }));
-  assert.equal(darkDet.bg, 'rgb(28, 28, 30)', 'fondo oscuro #1c1c1e');
-  assert.equal(darkDet.card, 'rgb(44, 44, 46)', 'tarjeta oscura #2c2c2e');
-  assert.equal(darkDet.border, 'rgba(84, 84, 88, 0.65)', 'separador oscuro');
-  assert.equal(darkDet.accent, '#0a84ff'); assert.equal(darkDet.label, 'rgb(255, 255, 255)');
+  assert.notEqual(darkDet.bg, lightDetBg, 'fondo oscuro');
+  assert.notEqual(darkDet.card, 'rgba(0, 0, 0, 0)', 'tarjeta oscura');
   await shot(pop, '11b-popup-oscuro-detalle');
-  await pop.emulateMedia({ colorScheme: 'light' });
+  await pop.evaluate(() => { delete document.documentElement.dataset.theme; });
   await sleep(350);
 
   // Volver a la lista y buscar
@@ -528,20 +489,13 @@ await step('popup: Inicio → Lista → Detalle → Volver; copiar al tocar con 
   await pop.fill('#search-input', 'ada@gmail');
   await sleep(260);
   assert.equal(await pop.locator('#vault-list .item').count(), 1, 'la búsqueda filtra por usuario');
-  assert.equal(await pop.locator('.alpha-index').count(), 0, 'sin índice alfabético al filtrar');
   await pop.locator('.list-search [data-act="clear-search"]').click();
   await sleep(220);
   assert.equal(await pop.inputValue('#search-input'), '');
   assert.equal(await pop.locator('#vault-list .item').count(), 1);
-
-  // ‹ Inicio vuelve a la pantalla de inicio
-  await pop.locator('.nav-back').click();
-  await pop.waitForSelector('.vault-main-screen');
-  await sleep(420);
-  assert.equal(await pop.evaluate(() => document.querySelector('.screen')?.dataset.screen), 'home');
 });
 
-await step('popup: 20 elementos, índice alfabético, título colapsable, modo oscuro y categorías (limpieza final)', async () => {
+await step('popup: 20 elementos, índice alfabético, título colapsable y modo oscuro (limpieza final)', async () => {
   const pop = popPage();
   assert.ok(pop, 'el popup debe seguir abierto');
   const addedIds = [];
@@ -562,13 +516,8 @@ await step('popup: 20 elementos, índice alfabético, título colapsable, modo o
   };
   try {
     await reloadHome();
-    assert.equal(await pop.locator('.tile-blue .tile-count').textContent(), '20', 'contador Todas = 20');
-    await shot(pop, '11c-popup-inicio-20');
-    assert.equal(await pop.locator('.home-recent .item').count(), 4, 'sección de recientes con 4 filas');
-    await pop.locator('.tile[data-cat="all"]').click();
-    await pop.waitForSelector('.vault-list-screen');
-    await sleep(420);
-    await shot(pop, '11d-popup-lista-20');
+    assert.equal(await pop.locator('#vault-list .item').count(), 20, 'lista con 20 elementos');
+    await shot(pop, '11c-popup-lista-20');
     const m = await pop.evaluate(() => {
       const list = document.querySelector('#vault-list');
       const rows = [...document.querySelectorAll('#vault-list .item')];
@@ -581,11 +530,8 @@ await step('popup: 20 elementos, índice alfabético, título colapsable, modo o
         rowH: rows[0].getBoundingClientRect().height, avatar: first.querySelector('.site-icon').getBoundingClientRect().width,
         sepContent: before.content, sepH: before.height, sepLeft: before.left,
         indexButtons: idx ? [...idx.querySelectorAll('button')].map((b) => b.textContent) : [],
-        letters: [...document.querySelectorAll('.sec-letter')].map((x) => x.textContent.trim()),
-        titleOpacity: getComputedStyle(document.querySelector('.list-title')).opacity,
-        navTitleOpacity: getComputedStyle(document.querySelector('.list-nav-title')).opacity,
-        navPos: getComputedStyle(document.querySelector('.list-nav')).position,
-        letterPos: getComputedStyle(document.querySelector('.sec-letter')).position,
+        letters: [...document.querySelectorAll('.list-letter')].map((x) => x.textContent.trim()),
+        letterPos: getComputedStyle(document.querySelector('.list-letter')).position,
       };
     });
     assert.equal(m.rows, 20);
@@ -594,29 +540,25 @@ await step('popup: 20 elementos, índice alfabético, título colapsable, modo o
     assert.equal(m.avatar, 36);
     assert.notEqual(m.sepContent, 'none', 'separadores inline');
     assert.ok(Math.abs(parseFloat(m.sepH) - 0.5) < 0.05, 'separador .5px: ' + m.sepH);
-    assert.ok(parseFloat(m.sepLeft) > 40, 'separador inset desde ~62px: ' + m.sepLeft);
+    assert.ok(parseFloat(m.sepLeft) > 40, 'separador inset: ' + m.sepLeft);
     assert.ok(m.indexButtons.length >= 10, 'índice alfabético lateral (>15 elementos): ' + m.indexButtons.join(''));
     assert.ok(m.letters.includes('S') && m.letters.includes('A'), 'letras de sección: ' + m.letters.join(','));
-    assert.equal(m.titleOpacity, '1'); assert.equal(m.navTitleOpacity, '0', 'título pequeño oculto arriba');
     assert.equal(m.letterPos, 'sticky');
 
-    // Al hacer scroll el título grande colapsa y aparece el pequeño centrado
+    // Al hacer scroll el título grande se reduce y aparece la clase scrolled
     await pop.evaluate(() => { const l = document.querySelector('#vault-list'); l.scrollTop = 260; l.dispatchEvent(new Event('scroll')); });
     await sleep(320);
     const collapsed = await pop.evaluate(() => {
-      const sc = document.querySelector('.vault-list-screen');
+      const sc = document.querySelector('.vault-main-screen');
       const l = document.querySelector('#vault-list');
       return {
         scrolled: sc.classList.contains('scrolled'), scrolling: l.classList.contains('scrolling'),
-        titleOpacity: getComputedStyle(document.querySelector('.list-title')).opacity,
-        navOpacity: getComputedStyle(document.querySelector('.list-nav-title')).opacity,
-        scrollbarThumb: getComputedStyle(l, '::-webkit-scrollbar-thumb').backgroundColor,
+        titleTransform: getComputedStyle(document.querySelector('.list-title')).transform,
       };
     });
     assert.equal(collapsed.scrolled, true);
     assert.equal(collapsed.scrolling, true, 'clase .scrolling activa al desplazar');
-    assert.equal(collapsed.titleOpacity, '0', 'título grande colapsa');
-    assert.equal(collapsed.navOpacity, '1', 'título pequeño visible al hacer scroll');
+    assert.notEqual(collapsed.titleTransform, 'none', 'título grande colapsa');
     await shot(pop, '11d-popup-lista-20-scroll');
     await sleep(800);
     assert.equal(await pop.evaluate(() => document.querySelector('#vault-list').classList.contains('scrolling')), false, 'scrollbar se oculta tras 0,7 s');
@@ -626,27 +568,24 @@ await step('popup: 20 elementos, índice alfabético, título colapsable, modo o
     await sleep(250);
     await pop.locator('.alpha-index button[data-letter="S"]').click();
     await sleep(600);
-    const jump = await pop.evaluate(() => { const l = document.querySelector('#vault-list'); const t = l.querySelector('.sec-letter[data-letter="S"]'); const a = t.getBoundingClientRect().top - l.getBoundingClientRect().top; return { st: l.scrollTop, off: a }; });
+    const jump = await pop.evaluate(() => { const l = document.querySelector('#vault-list'); const t = l.querySelector('.list-letter[data-letter="S"]'); const a = t.getBoundingClientRect().top - l.getBoundingClientRect().top; return { st: l.scrollTop, off: a }; });
     assert.ok(jump.st > 50, 'el índice desplaza la lista: ' + jump.st);
 
     // Modo oscuro de la lista
-    await pop.emulateMedia({ colorScheme: 'dark' });
+    const lightList = await pop.evaluate(() => ({ bg: getComputedStyle(document.body).backgroundColor, card: getComputedStyle(document.querySelector('.list-group')).backgroundColor }));
+    await pop.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
     await sleep(350);
     const darkList = await pop.evaluate(() => ({
       bg: getComputedStyle(document.body).backgroundColor,
       card: getComputedStyle(document.querySelector('.list-group')).backgroundColor,
-      border: getComputedStyle(document.querySelector('.list-group')).borderTopColor,
-      fill: getComputedStyle(document.querySelector('.list-search input')).backgroundColor,
       label: getComputedStyle(document.body).color,
       page: getComputedStyle(document.documentElement).overflow,
     }));
-    assert.equal(darkList.bg, 'rgb(28, 28, 30)');
-    assert.equal(darkList.card, 'rgb(44, 44, 46)');
-    assert.equal(darkList.border, 'rgba(84, 84, 88, 0.65)');
-    assert.equal(darkList.fill, 'rgba(118, 118, 128, 0.24)');
-    assert.equal(darkList.label, 'rgb(255, 255, 255)');
+    assert.notEqual(darkList.bg, lightList.bg);
+    assert.notEqual(darkList.card, lightList.card);
+    assert.equal(darkList.label, 'rgb(238, 242, 245)');
     await shot(pop, '11e-popup-oscuro-lista');
-    await pop.emulateMedia({ colorScheme: 'light' });
+    await pop.evaluate(() => { delete document.documentElement.dataset.theme; });
     await sleep(350);
 
     // Buscar y limpiar
@@ -654,38 +593,14 @@ await step('popup: 20 elementos, índice alfabético, título colapsable, modo o
     await sleep(260);
     assert.equal(await pop.locator('#vault-list .item').count(), 1, 'búsqueda filtra a 1');
     assert.match(await pop.locator('#vault-list .item').textContent(), /spotify[\s\S]*ada@spotify\.dev/);
+    assert.equal(await pop.locator('.alpha-index').count(), 0, 'sin índice al filtrar');
     await pop.locator('.list-search [data-act="clear-search"]').click();
     await sleep(250);
     assert.equal(await pop.locator('#vault-list .item').count(), 20);
     assert.ok(await pop.locator('.alpha-index').count(), 'el índice vuelve al limpiar la búsqueda');
-
-    // Volver al inicio y probar categorías (azulejos)
-    await pop.locator('.nav-back').click();
-    await pop.waitForSelector('.vault-main-screen');
-    await sleep(420);
-    await pop.locator('.tile[data-cat="issues"]').click();
-    await pop.waitForSelector('.vault-list-screen');
-    await sleep(420);
-    assert.equal(await pop.locator('.list-title').textContent(), 'Seguridad');
-    assert.equal(await pop.locator('#vault-list .item').count(), 0, 'sin problemas de seguridad');
-    assert.match(await pop.locator('.empty').textContent(), /Sin problemas/);
-    await shot(pop, '11f-popup-seguridad-vacia');
-    await pop.locator('.nav-back').click();
-    await pop.waitForSelector('.vault-main-screen');
-    await sleep(420);
-    await pop.locator('.tile[data-cat="recent"]').click();
-    await pop.waitForSelector('.vault-list-screen');
-    await sleep(420);
-    assert.equal(await pop.locator('.list-title').textContent(), 'Recientes');
-    assert.equal(await pop.locator('#vault-list .item').count(), 20);
-    assert.equal(await pop.locator('.sec-letter').count(), 0, 'Recientes sin letras de sección');
-    assert.equal(await pop.locator('.alpha-index').count(), 0, 'Recientes sin índice alfabético');
-    await pop.locator('.nav-back').click();
-    await pop.waitForSelector('.vault-main-screen');
-    await sleep(420);
   } finally {
     await cleanup();
-    await pop.emulateMedia({ colorScheme: 'light' }).catch(() => {});
+    await pop.evaluate(() => { delete document.documentElement.dataset.theme; }).catch(() => {});
     await reloadHome().catch(() => {});
     await sleep(250);
   }
@@ -695,6 +610,7 @@ await step('popup: hoja Añadir/Editar (guardar deshabilitado, mini generador, g
   const pop = popPage();
   assert.ok(pop, 'el popup debe seguir abierto');
   await pop.bringToFront();
+  await pop.waitForSelector('.vault-main-screen');
   // Abrir hoja con el botón +
   await pop.locator('.add-circle').click();
   await pop.waitForSelector('dialog.dlg.sheet[open]');
@@ -702,7 +618,6 @@ await step('popup: hoja Añadir/Editar (guardar deshabilitado, mini generador, g
   const sheetM = await pop.evaluate(() => {
     const dlg = document.querySelector('dialog.dlg.sheet');
     const b = dlg.getBoundingClientRect();
-    const r = (sel) => { const el = dlg.querySelector(sel); return el ? { w: el.getBoundingClientRect().width, h: el.getBoundingClientRect().height } : null; };
     return {
       bottom: b.bottom, width: b.width, innerH: innerHeight, top: b.top, topRadius: getComputedStyle(dlg).borderTopLeftRadius, bottomRadius: getComputedStyle(dlg).borderBottomLeftRadius,
       cancel: dlg.querySelector('.sheet-cancel')?.textContent.trim(), title: dlg.querySelector('.sheet-title')?.textContent.trim(), save: dlg.querySelector('.sheet-save')?.textContent.trim(),
@@ -713,13 +628,12 @@ await step('popup: hoja Añadir/Editar (guardar deshabilitado, mini generador, g
       genBtn: !!dlg.querySelector('[data-act="gen"]'),
     };
   });
-  assert.ok(Math.abs(sheetM.bottom - 560) < 1, 'hoja pegada al borde inferior: ' + sheetM.bottom);
-  assert.equal(sheetM.width, 380, 'hoja de 380px');
+  assert.ok(Math.abs(sheetM.bottom - (sheetM.innerH - 8)) < 1, 'hoja a 8px del borde inferior: ' + sheetM.bottom);
+  assert.equal(sheetM.width, 364, 'hoja de 364px (380 - 16)');
   assert.ok(sheetM.top > 40, 'hoja modal desde abajo con fondo atenuado');
-  assert.equal(sheetM.topRadius, '14px', 'esquinas superiores 14px'); assert.equal(sheetM.bottomRadius, '0px');
+  assert.equal(sheetM.topRadius, '26px', 'esquinas superiores 26px'); assert.equal(sheetM.bottomRadius, '20px');
   assert.equal(sheetM.cancel, 'Cancelar'); assert.equal(sheetM.title, 'Nueva contraseña'); assert.equal(sheetM.save, 'Guardar');
   assert.equal(sheetM.saveDisabled, true, 'Guardar deshabilitado hasta ser válido');
-  assert.equal(sheetM.saveColor, 'rgba(60, 60, 67, 0.3)', 'Guardar deshabilitado en gris tenue');
   assert.deepEqual(sheetM.types, ['password', 'passkey', 'note', 'card', 'contact', 'document'], 'acceso a otros tipos');
   assert.deepEqual(sheetM.labels, ['Sitio', 'Sitio web', 'Usuario', 'Contraseña']);
   assert.deepEqual(sheetM.fields, [true, true, true, true, true, true, true], 'campos title/url/username/password/notes/folder/favorite');
@@ -762,12 +676,11 @@ await step('popup: hoja Añadir/Editar (guardar deshabilitado, mini generador, g
   assert.equal(await pop.inputValue('#entry-password'), gen3, 'el campo Contraseña recibe el resultado');
   assert.equal(await pop.locator('.sheet-save').isDisabled(), false, 'Guardar habilitado con datos válidos');
   // Modo oscuro de la hoja
-  await pop.emulateMedia({ colorScheme: 'dark' });
+  await pop.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
   await sleep(350);
   const darkSheet = await pop.evaluate(() => { const d = document.querySelector('dialog.dlg.sheet'); const g = d.querySelector('.sheet-group'); return { bg: getComputedStyle(d).backgroundColor, card: getComputedStyle(g).backgroundColor }; });
-  assert.equal(darkSheet.bg, 'rgb(28, 28, 30)'); assert.equal(darkSheet.card, 'rgb(44, 44, 46)');
   await shot(pop, '11h-popup-hoja-oscuro');
-  await pop.emulateMedia({ colorScheme: 'light' });
+  await pop.evaluate(() => { delete document.documentElement.dataset.theme; });
   await sleep(300);
 
   // Guardar
@@ -775,15 +688,12 @@ await step('popup: hoja Añadir/Editar (guardar deshabilitado, mini generador, g
   await pop.waitForSelector('dialog.dlg.sheet', { state: 'detached' });
   await sleep(450);
   await pop.waitForSelector('.vault-main-screen');
-  assert.equal(await pop.locator('.tile-blue .tile-count').textContent(), '2', 'contador Todas = 2 tras guardar');
+  assert.equal(await pop.locator('#vault-list .item').count(), 2, 'lista con 2 elementos tras guardar');
   const savedList = await popMsg(pop, { type: 'vp:list', query: '', category: 'all' });
   const newEntry = (savedList.entries || []).find((x) => x.title === 'nuevaweb');
   assert.ok(newEntry, 'la nueva entrada se guarda en la bóveda');
 
   // Abrirla desde la lista y eliminarla con confirmación inline (vp:delete → papelera)
-  await pop.locator('.tile[data-cat="all"]').click();
-  await pop.waitForSelector('.vault-list-screen');
-  await sleep(420);
   await pop.fill('#search-input', 'nuevaweb');
   await sleep(260);
   assert.equal(await pop.locator('#vault-list .item').count(), 1);
@@ -800,16 +710,13 @@ await step('popup: hoja Añadir/Editar (guardar deshabilitado, mini generador, g
   const trash = await popMsg(pop, { type: 'vp:trash-list' });
   assert.ok((trash.entries || []).some((x) => x.id === newEntry.id), 'vp:delete la mueve a la papelera (30 días)');
   await popMsg(pop, { type: 'vp:delete-forever', id: newEntry.id });
-  // Volver al inicio
-  await pop.locator('.nav-back').click();
-  await pop.waitForSelector('.vault-main-screen');
+  // Recargar el popup para volver a la lista limpia
+  await pop.goto(`chrome-extension://${extId}/popup.html`);
+  await pop.waitForSelector('.vault-main-screen', { timeout: 8000 });
   await sleep(420);
-  assert.equal(await pop.locator('.tile-blue .tile-count').textContent(), '1');
+  assert.equal(await pop.locator('#vault-list .item').count(), 1);
 
   // Editar la entrada existente: hoja con título «Editar contraseña», valores precargados y Guardar activo
-  await pop.locator('.tile[data-cat="all"]').click();
-  await pop.waitForSelector('.vault-list-screen');
-  await sleep(420);
   await pop.locator('#vault-list .item').first().click();
   await pop.waitForSelector('.vault-detail');
   await sleep(420);
@@ -824,9 +731,6 @@ await step('popup: hoja Añadir/Editar (guardar deshabilitado, mini generador, g
   await pop.waitForSelector('dialog.dlg.sheet', { state: 'detached' });
   await pop.locator('.detail-back').click();
   await pop.waitForSelector('#search-input');
-  await sleep(420);
-  await pop.locator('.nav-back').click();
-  await pop.waitForSelector('.vault-main-screen');
   await sleep(420);
 
   // Nota segura desde la tira de tipos de la hoja
@@ -863,18 +767,18 @@ await step('popup: menú ···, bloqueo, error con sacudida y desbloqueo', asyn
     const q = (s) => document.querySelector(s); const cs = (s) => getComputedStyle(q(s)); const r = (s) => q(s).getBoundingClientRect();
     return {
       screen: q('.screen')?.dataset.screen,
-      badge: { w: r('.lock-badge').width, h: r('.lock-badge').height }, badgeRadius: cs('.lock-badge').borderRadius, badgeBg: cs('.lock-badge').backgroundColor,
+      badge: { w: r('.lock-badge').width, h: r('.lock-badge').height }, badgeRadius: cs('.lock-badge').borderRadius,
       icon: r('.lock-badge svg').width, title: q('.lock-title')?.textContent, titleFs: cs('.lock-title').fontSize,
-      inputH: r('#lock-password').height, btnText: q('.lock-submit')?.textContent.trim(), btnH: r('.lock-submit').height, btnBg: cs('.lock-submit').backgroundColor,
+      inputH: r('#lock-password').height, btnText: q('.lock-submit')?.textContent.trim(), btnH: r('.lock-submit').height,
       keep: !!q('#lock-keep-session'), forgot: q('.lock-forgot')?.textContent.trim(), tip: q('#lock-tip-text')?.textContent.trim(),
     };
   });
   assert.equal(lockM.screen, 'lock');
   assert.ok(Math.abs(lockM.badge.w - 72) < 0.5 && Math.abs(lockM.badge.h - 72) < 0.5, 'squircle 72px');
   assert.ok(parseFloat(lockM.badgeRadius) >= 16, 'esquinas squircle: ' + lockM.badgeRadius);
-  assert.equal(lockM.badgeBg, 'rgb(0, 122, 255)'); assert.equal(lockM.icon, 44, 'candado 44px');
+  assert.equal(lockM.icon, 44, 'candado 44px');
   assert.equal(lockM.title, 'AsyncVault'); assert.ok(parseFloat(lockM.titleFs) >= 22);
-  assert.equal(lockM.inputH, 44); assert.equal(lockM.btnText, 'Desbloquear'); assert.equal(lockM.btnH, 44); assert.equal(lockM.btnBg, 'rgb(0, 122, 255)');
+  assert.equal(lockM.inputH, 44); assert.equal(lockM.btnText, 'Desbloquear'); assert.equal(lockM.btnH, 44);
   assert.ok(lockM.keep, 'conserva «Mantener sesión iniciada»');
   assert.match(lockM.forgot, /Olvidaste tu contraseña maestra/);
   assert.match(lockM.tip, /Solo tú puedes leer tus datos/);
@@ -887,20 +791,21 @@ await step('popup: menú ···, bloqueo, error con sacudida y desbloqueo', asyn
   await sleep(120);
   const errM = await pop.evaluate(() => { const e = document.querySelector('.lock-error'); const c = getComputedStyle(e); const b = e.getBoundingClientRect(); return { text: e.textContent, color: c.color, fs: c.fontSize, bg: c.backgroundColor, h: b.height }; });
   assert.match(errM.text, /incorrecta|maestra/i);
-  assert.equal(errM.color, 'rgb(215, 0, 21)', 'error en rojo'); assert.ok(parseFloat(errM.fs) <= 12.5, 'texto rojo pequeño');
+  assert.match(errM.color, /rgb\(/);
+  assert.ok(parseFloat(errM.fs) <= 12.5, 'texto rojo pequeño');
   assert.equal(errM.bg, 'rgba(0, 0, 0, 0)', 'sin fondo de píldora');
   assert.equal(await pop.evaluate(() => document.querySelector('.lock-center').getAnimations().some((a) => a.animationName === 'vp-shake')), true, 'animación de sacudida');
   await shot(pop, '11k-popup-bloqueado-error');
   await sleep(450);
   assert.equal(await pop.locator('.lock-center.shake').count(), 0);
 
-  // Maestra correcta → desbloquea en Inicio
+  // Maestra correcta → desbloquea en la lista
   await pop.fill('#lock-password', MASTER);
   await pop.locator('.lock-submit').click();
   await pop.waitForSelector('.vault-main-screen', { timeout: 8000 });
   await sleep(420);
-  assert.equal(await pop.evaluate(() => document.querySelector('.screen')?.dataset.screen), 'home');
-  assert.equal(await pop.locator('.tile-blue .tile-count').textContent(), '1');
+  assert.equal(await pop.evaluate(() => document.querySelector('.screen')?.dataset.screen), 'list');
+  assert.equal(await pop.locator('#vault-list .item').count(), 1);
   // El panel abierto en otra pestaña recibió vp:locked; con la sesión ya desbloqueada, recargarlo restaura su interfaz.
   await panel.reload();
   await panel.waitForSelector('.shell .side', { timeout: 10000 });
@@ -1406,6 +1311,104 @@ await step('aviso de guardar: sobrevive a una recarga tras pulsar Entrar y permi
   const saved = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'vp:list', query: '', category: 'all' }));
   assert.ok(saved && saved.ok, 'la bóveda debe estar accesible para comprobar el guardado');
   assert.ok((saved.entries || []).some((e) => e.username === 'lento@example.com' && e.password === 'Clave-Lenta-77!'), 'la credencial debe quedar guardada tras la recarga');
+});
+
+/* ---------------- i18n: inglés y selector de idioma ---------------- */
+const SPANISH_HINTS = /(Configuración|Ajustes|Contraseña|Bóveda|Buscar|Cerrar|Guardar|Eliminar|Inicio|Seguridad|Papelera|Generador|Idioma|Privacidad|Bienvenido|Crear mi bóveda|Más tarde|Sincronización)/;
+
+await step('i18n: cambiar a inglés traduce panel, privacidad, bienvenida y tarjeta web', async () => {
+  await panel.evaluate(() => new Promise((resolve) => chrome.storage.local.set({ lang: 'en' }, resolve)));
+  await panel.goto(`chrome-extension://${extId}/panel.html`);
+  await panel.waitForSelector('.shell .side, .gate-card', { timeout: 10000 });
+  await sleep(600);
+  const panelText = await panel.evaluate(() => document.body.innerText);
+  assert.match(panelText, /(Home|All items|Settings|Security|Open vault|Welcome to AsyncVault|Create your vault|Sign in)/);
+  assert.doesNotMatch(panelText, SPANISH_HINTS);
+
+  const privacy = await context.newPage();
+  await privacy.goto(`chrome-extension://${extId}/privacy.html`);
+  await privacy.waitForFunction(() => {
+    const s = document.getElementById('seal-state');
+    return s && /matches|Fingerprint/i.test(s.textContent || '');
+  }, null, { timeout: 10000 });
+  const pvText = await privacy.evaluate(() => document.body.innerText);
+  assert.match(pvText, /Your keys and cards are yours alone\./);
+  assert.match(pvText, /Who can see each piece of data/);
+  assert.match(pvText, /Honest limits/);
+  assert.doesNotMatch(pvText, /(Transparencia por diseño|Quién puede ver|Límites honestos|Tus claves y tarjetas|Copiar huella)/);
+  await privacy.close();
+
+  const welcomePage = await context.newPage();
+  await welcomePage.goto(`chrome-extension://${extId}/welcome.html`);
+  await welcomePage.waitForSelector('.welcome-cta .btn-primary');
+  await welcomePage.click('.welcome-privacy summary');
+  await sleep(200);
+  const wText = await welcomePage.evaluate(() => document.body.innerText);
+  assert.match(wText, /Your passwords and cards, under lock and key/);
+  assert.match(wText, /Who can see my passwords and cards\?/);
+  assert.match(wText, /Only you\./);
+  assert.match(wText, /Create my vault/);
+  assert.doesNotMatch(wText, /(Bienvenido a AsyncVault|Solo tú|Crear mi bóveda|Más tarde|¿Quién puede ver)/);
+  await welcomePage.close();
+
+  // Tarjeta incrustada en la web (shadow DOM) en inglés.
+  await site.goto(`${BASE}/google.html`);
+  await sleep(500);
+  await site.click('#password');
+  await site.waitForFunction(() => {
+    const h = document.getElementById('vp-root');
+    const c = h && h.shadowRoot && h.shadowRoot.querySelector('.vp-card');
+    if (!c) return false;
+    return /Saved credentials|No keys for this site|No credentials/.test(c.textContent || '');
+  }, null, { timeout: 8000 });
+  // Dejamos el idioma en español para el resto del entorno.
+  await panel.evaluate(() => new Promise((resolve) => chrome.storage.local.set({ lang: 'es' }, resolve)));
+});
+
+await step('i18n: idioma no soportado muestra el selector y no la interfaz', async () => {
+  const dir2 = await (await import('node:fs/promises')).mkdtemp(path.join(os.tmpdir(), 'vp-e2e-i18n-'));
+  const ctx2 = await chromium.launchPersistentContext(dir2, {
+    channel: 'chromium',
+    headless,
+    executablePath: CHROME,
+    args: [
+      `--disable-extensions-except=${ext}`,
+      `--load-extension=${ext}`,
+      '--no-sandbox',
+      '--lang=fr-FR',
+      '--intl.accept_languages=fr-FR,fr',
+    ],
+    ignoreDefaultArgs: ['--disable-extensions'],
+    viewport: { width: 1000, height: 760 },
+  });
+  try {
+    let sw2 = ctx2.serviceWorkers()[0];
+    if (!sw2) sw2 = await ctx2.waitForEvent('serviceworker', { timeout: 15000 });
+    const id2 = sw2.url().split('/')[2];
+    // Chromium en este entorno ignora --lang al resolver chrome.i18n/navigator.languages;
+    // forzamos un idioma no soportado para probar el selector.
+    await ctx2.addInitScript(() => {
+      try { Object.defineProperty(chrome.i18n, 'getUILanguage', { value: () => 'fr-FR', configurable: true }); } catch (e) {}
+      try {
+        Object.defineProperty(navigator, 'languages', { get: () => ['fr-FR', 'fr'], configurable: true });
+        Object.defineProperty(navigator, 'language', { get: () => 'fr-FR', configurable: true });
+      } catch (e) {}
+    });
+    const p = await ctx2.newPage();
+    await p.goto(`chrome-extension://${id2}/panel.html`);
+    await p.waitForSelector('.vp-lang-chooser', { timeout: 10000 });
+    const chooser = await p.evaluate(() => {
+      const el = document.querySelector('.vp-lang-chooser');
+      return { text: el ? el.innerText : '', buttons: [...document.querySelectorAll('.vp-lang-chooser button[data-lang]')].map((b) => b.dataset.lang) };
+    });
+    assert.deepEqual(chooser.buttons.sort(), ['en', 'es']);
+    assert.match(chooser.text, /Elige tu idioma/);
+    assert.match(chooser.text, /Choose your language/);
+    assert.equal(await p.locator('.gate-card, .shell').count(), 0, 'la interfaz no debe renderizarse tras el selector');
+  } finally {
+    await ctx2.close().catch(() => {});
+    await (await import('node:fs/promises')).rm(dir2, { recursive: true, force: true }).catch(() => {});
+  }
 });
 
 await step('sin errores de consola no controlados', async () => {

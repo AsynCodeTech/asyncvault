@@ -62,8 +62,8 @@
       <div class="brand"><span id="mark-a"></span><span class="brand-name">AsyncVault</span></div>
       <div class="big">
         <div class="lock-badge" aria-hidden="true"><span id="mark-b"></span></div>
-        <h1>Tus contraseñas y tarjetas, bajo llave. Solo tú tienes la llave.</h1>
-        <p>Todo se cifra en tu equipo con tu contraseña maestra antes de guardarse. Ni el servidor ni el desarrollador pueden leer tus claves, tarjetas o notas: solo tú.</p>
+        <h1 data-i18n-html="welcome.h1">Tus contraseñas y tarjetas, bajo llave. Solo tú tienes la llave.</h1>
+        <p data-i18n-html="welcome.heroP">Todo se cifra en tu equipo con tu contraseña maestra antes de guardarse. Ni el servidor ni el desarrollador pueden leer tus claves, tarjetas o notas: solo tú.</p>
       </div>
       <div class="foot">
         <span><i data-ic="lockKeyhole" data-size="action"></i> AES-256-GCM</span>
@@ -74,27 +74,28 @@
     </aside>
     <section class="welcome-body">
       <h2>Bienvenido a AsyncVault</h2>
-      <p class="lead">Ya está instalado. En menos de un minuto tendrás tu bóveda lista para guardar y rellenar contraseñas.</p>
-      <div class="steps">
+      <p class="lead" data-i18n-html="welcome.lead">Ya está instalado. En menos de un minuto tendrás tu bóveda lista para guardar y rellenar contraseñas.</p>
+      <div class="steps" data-i18n-html="welcome.steps">
         <div class="step"><span class="n">1</span><div><strong>Crea tu contraseña maestra</strong><p>Es la única que tendrás que recordar. Con ella se cifra todo lo demás.</p></div></div>
         <div class="step"><span class="n">2</span><div><strong>Guarda tus credenciales</strong><p>Añádelas a mano, genera nuevas con un clic o deja que AsyncVault te ofrezca guardarlas cuando inicies sesión.</p></div></div>
         <div class="step"><span class="n">3</span><div><strong>Inicia sesión sin escribir</strong><p>Al pulsar en el campo de usuario o contraseña de una web verás qué contraseña tienes guardada para ese sitio y podrás rellenarla.</p></div></div>
       </div>
       <details class="welcome-privacy">
-        <summary><i data-ic="shieldCheck" data-size="action"></i> ¿Quién puede ver mis contraseñas y tarjetas?</summary>
-        <div class="welcome-privacy-body">
+        <summary><i data-ic="shieldCheck" data-size="action"></i> <span data-i18n-html="welcome.privacySummary">¿Quién puede ver mis contraseñas y tarjetas?</span></summary>
+        <div class="welcome-privacy-body" data-i18n-html="welcome.privacyBody">
           <p><strong>Solo tú.</strong> Todo se cifra con AES-256-GCM en este dispositivo usando tu contraseña maestra. La contraseña maestra no se guarda ni se envía al servidor, y no hay analítica, anuncios ni rastreadores de terceros.</p>
           <p>Si decides sincronizar, el servidor solo recibe un bloque cifrado ilegible. Ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</p>
           <p class="dim">Límites honestos: si olvidas la contraseña maestra no hay recuperación; la pista se guarda sin cifrar; una copia JSON exportada va en claro; y un dispositivo desbloqueado o infectado puede exponer lo que muestre.</p>
         </div>
       </details>
-      <div class="welcome-note"><i data-ic="triangleAlert" data-size="action"></i><span><strong>Importante:</strong> si olvidas la contraseña maestra no hay forma de recuperar la bóveda. Anota una pista o guarda una copia de seguridad cuando tengas datos.</span></div>
+      <div class="welcome-note"><i data-ic="triangleAlert" data-size="action"></i><span data-i18n-html="welcome.note"><strong>Importante:</strong> si olvidas la contraseña maestra no hay forma de recuperar la bóveda. Anota una pista o guarda una copia de seguridad cuando tengas datos.</span></div>
       <div class="welcome-cta">
         <button class="btn btn-primary" id="go" type="button">Crear mi bóveda</button>
         <button class="btn btn-ghost" id="close" type="button">Más tarde</button>
       </div>
     </section>
   </main>
+  <script src="lib/i18n.js"></script>
   <script src="lib/icons.js"></script>
   <script src="welcome.js"></script>
 </body>

@@ -97,6 +97,10 @@
   }
 
   async function boot() {
+    if (window.VPI18N) {
+      const info = await window.VPI18N.ready;
+      if (info && info.needsChoice) { window.VPI18N.showChooser(); return; }
+    }
     const [st, settings] = await Promise.all([api({ type: 'vp:status' }), api({ type: 'vp:settings' }), loadCloud()]);
     if (settings && settings.ok) S.settings = settings.settings;
     // Si hay sesión de cuenta AsyncVault, la nube es la fuente principal: traemos
@@ -832,7 +836,7 @@
           <button class="nav-item ${S.view === 'passwords' && S.category === 'weak' ? 'active' : ''}" data-act="nav-cat" data-cat="weak">${AppIcon('triangleAlert', { size: 'nav' })} Débiles${S.health.weak ? '<span class="pin" title="Requieren atención"></span>' : `<span class="count">${S.health.weak}</span>`}</button>
           <button class="nav-item ${S.view === 'passwords' && S.category === 'reused' ? 'active' : ''}" data-act="nav-cat" data-cat="reused">${AppIcon('copy', { size: 'nav' })} Repetidas${S.health.reused ? '<span class="pin"></span>' : `<span class="count">${S.health.reused}</span>`}</button>
           <div class="nav-sec"><span>Carpetas</span><button class="link-btn" data-act="new-folder" title="Crear carpeta">${AppIcon('plus', { size: 'action' })} Nueva</button></div>
-          ${folders.length ? folders.map((f) => `<div class="nav-item folder-item ${S.view === 'folder' && S.folder === f ? 'active' : ''}" role="button" tabindex="0" data-act="nav-folder" data-folder="${esc(f)}">${AppIcon('folder', { size: 'nav' })} <span class="truncate">${esc(f)}</span><span class="folder-tools"><span class="count">${S.entries.filter((e) => e.folder === f).length}</span><button class="icon-btn" type="button" data-act="rename-folder" data-name="${esc(f)}" title="Renombrar carpeta" aria-label="Renombrar carpeta ${esc(f)}">${AppIcon('pencil', { size: 'action' })}</button><button class="icon-btn danger" type="button" data-act="delete-folder" data-name="${esc(f)}" title="Eliminar carpeta" aria-label="Eliminar carpeta ${esc(f)}">${AppIcon('trash2', { size: 'action' })}</button></span></div>`).join('') : `<div style="padding:2px 10px 6px;font-size:12px;color:var(--faint);line-height:1.4">Agrupa tus claves, notas, tarjetas… por tema.</div>`}
+          ${folders.length ? folders.map((f) => `<div class="nav-item folder-item ${S.view === 'folder' && S.folder === f ? 'active' : ''}" role="button" tabindex="0" data-act="nav-folder" data-folder="${esc(f)}">${AppIcon('folder', { size: 'nav' })} <span class="truncate" data-i18n-skip>${esc(f)}</span><span class="folder-tools"><span class="count">${S.entries.filter((e) => e.folder === f).length}</span><button class="icon-btn" type="button" data-act="rename-folder" data-name="${esc(f)}" title="Renombrar carpeta" aria-label="Renombrar carpeta ${esc(f)}">${AppIcon('pencil', { size: 'action' })}</button><button class="icon-btn danger" type="button" data-act="delete-folder" data-name="${esc(f)}" title="Eliminar carpeta" aria-label="Eliminar carpeta ${esc(f)}">${AppIcon('trash2', { size: 'action' })}</button></span></div>`).join('') : `<div style="padding:2px 10px 6px;font-size:12px;color:var(--faint);line-height:1.4">Agrupa tus claves, notas, tarjetas… por tema.</div>`}
           <div class="nav-sec"><span>Más</span></div>
           ${navBtn('generator', 'refreshCw', 'Generador')}
           ${navBtn('history', 'history', 'Actividad')}
@@ -841,8 +845,8 @@
           ${navBtn('settings', 'settings', 'Ajustes')}
         </nav>
         <div class="side-foot">
-          <div class="avatar" title="${esc(displayName)}">${esc(initial)}</div>
-          <div class="side-user"><strong>${esc(displayName)}</strong><span>${esc(meta.email || 'Solo en este navegador')}</span></div>
+          <div class="avatar" title="${esc(displayName)}" data-i18n-skip>${esc(initial)}</div>
+          <div class="side-user"><strong data-i18n-skip>${esc(displayName)}</strong><span${meta.email ? ' data-i18n-skip' : ''}>${esc(meta.email || 'Solo en este navegador')}</span></div>
           <button class="icon-btn" data-act="lock" title="Bloquear bóveda" aria-label="Bloquear bóveda">${AppIcon('lockKeyhole', { size: 'action' })}</button>
         </div>
       </aside>
@@ -852,7 +856,7 @@
 
   function topbar(title, sub, actions = '') {
     return `<header class="topbar">
-      <div><h1>${esc(title)}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div>
+      <div><h1${(S.view === 'folder' && S.folder && title === S.folder) ? ' data-i18n-skip' : ''}>${esc(title)}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div>
       <div class="topbar-actions">${actions}</div>
     </header>`;
   }
@@ -879,16 +883,16 @@
       <div class="av-site-top">
         <span class="av-site-icon">${entries.length ? siteIconHtml(first) : siteIconHtml({ host: site.host, title: site.title })}</span>
         <div class="av-site-main">
-          <div class="av-site-domain" title="${esc(site.url || site.host)}">${esc(site.host)}</div>
+          <div class="av-site-domain" title="${esc(site.url || site.host)}" data-i18n-skip>${esc(site.host)}</div>
           ${entries.length
-            ? `<div class="av-site-sub">${entries.length} ${entries.length === 1 ? 'clave guardada' : 'claves guardadas'} · ${esc(first.username || first.title || 'Sin usuario')}</div>`
+            ? `<div class="av-site-sub">${entries.length} ${entries.length === 1 ? 'clave guardada' : 'claves guardadas'} · ${(first.username || first.title) ? `<span data-i18n-skip>${esc(first.username || first.title)}</span>` : 'Sin usuario'}</div>`
             : `<div class="av-site-sub">Sin claves para este sitio · <button class="link-btn" type="button" data-act="new-for-site">Guardar una</button></div>`}
         </div>
       </div>
       ${entries.length ? `<div class="av-site-cred">
         ${siteIconHtml(first)}
         <div class="av-site-cred-main">
-          <span class="av-site-cred-user">${esc(first.username || first.title || 'Sin usuario')}</span>
+          <span class="av-site-cred-user">${(first.username || first.title) ? `<span data-i18n-skip>${esc(first.username || first.title)}</span>` : 'Sin usuario'}</span>
           <span class="av-site-cred-meta">${first.lastUsedAt ? `Usada ${timeAgo(first.lastUsedAt)}` : 'Sin usar todavía'}</span>
         </div>
         <button class="av-site-fill" type="button" data-act="fill" data-id="${esc(first.id)}">${AppIcon('textCursorInput', { size: 'action' })} Rellenar</button>
@@ -1011,10 +1015,10 @@
     return `<div class="site-cred" data-id="${esc(e.id)}">
       ${siteIconHtml(e)}
       <div class="cred-main">
-        <span class="cred-user">${esc(e.username || e.title || 'Sin usuario')}</span>
+        <span class="cred-user">${(e.username || e.title) ? `<span data-i18n-skip>${esc(e.username || e.title)}</span>` : 'Sin usuario'}</span>
         <span class="cred-meta">${e.lastUsedAt ? `Usada ${timeAgo(e.lastUsedAt)}` : 'Sin usar todavía'}${weak ? ' · <span style="color:var(--rose-700);font-weight:700">contraseña débil</span>' : ''}</span>
       </div>
-      <span class="cred-pass ${revealed ? '' : 'masked'}" id="sp-${esc(e.id)}">${revealed ? esc(e.password || '') : '••••••••'}</span>
+      <span class="cred-pass ${revealed ? '' : 'masked'}" id="sp-${esc(e.id)}"${revealed ? ' data-i18n-skip' : ''}>${revealed ? esc(e.password || '') : '••••••••'}</span>
       <div class="cred-actions">
         <button class="icon-btn sm" data-act="toggle-reveal" data-id="${esc(e.id)}" title="${revealed ? 'Ocultar contraseña' : 'Mostrar contraseña'}" aria-label="${revealed ? 'Ocultar contraseña' : 'Mostrar contraseña'}">${AppIcon(revealed ? 'eyeOff' : 'eye', { size: 'action' })}</button>
         <button class="icon-btn sm" data-act="copy" data-id="${esc(e.id)}" title="Copiar contraseña" aria-label="Copiar contraseña">${AppIcon('copy', { size: 'action' })}</button>
@@ -1031,18 +1035,19 @@
     const weak = isPass && e.password && scorePassword(e.password) <= 2;
     const title = e.title || (isPass ? baseName(e.host) : '') || info.label;
     let sub;
-    if (isPass) sub = [e.username || 'Sin usuario', e.host, e.lastUsedAt ? `usada ${timeAgo(e.lastUsedAt)}` : null].filter(Boolean).join(' · ');
-    else sub = [entrySummary(e), e.folder ? `Carpeta: ${e.folder}` : null, e.updatedAt ? `editado ${timeAgo(e.updatedAt)}` : null].filter(Boolean).join(' · ');
+    const tr = (s) => (window.VPI18N ? window.VPI18N.translateTextValue(s) : s);
+    if (isPass) sub = [e.username || tr('Sin usuario'), e.host, e.lastUsedAt ? tr(`usada ${timeAgo(e.lastUsedAt)}`) : null].filter(Boolean).join(' · ');
+    else sub = [entrySummary(e), e.folder ? tr(`Carpeta: ${e.folder}`) : null, e.updatedAt ? tr(`editado ${timeAgo(e.updatedAt)}`) : null].filter(Boolean).join(' · ');
     const passHtml = isPass
-      ? `<span class="cred-pass ${S.revealed.has(e.id) ? '' : 'masked'}" id="rp-${esc(e.id)}" style="font-family:var(--font-mono);font-size:12.5px;background:var(--line-2);border-radius:7px;padding:3px 8px;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${S.revealed.has(e.id) ? esc(e.password || '') : '••••••••'}</span>
+      ? `<span class="cred-pass ${S.revealed.has(e.id) ? '' : 'masked'}" id="rp-${esc(e.id)}"${S.revealed.has(e.id) ? ' data-i18n-skip' : ''} style="font-family:var(--font-mono);font-size:12.5px;background:var(--line-2);border-radius:7px;padding:3px 8px;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${S.revealed.has(e.id) ? esc(e.password || '') : '••••••••'}</span>
         <span class="icon-btn sm" data-act="toggle-reveal" data-id="${esc(e.id)}" role="button" tabindex="0" title="${S.revealed.has(e.id) ? 'Ocultar contraseña' : 'Mostrar contraseña'}" aria-label="${S.revealed.has(e.id) ? 'Ocultar contraseña' : 'Mostrar contraseña'}" style="pointer-events:auto">${AppIcon(S.revealed.has(e.id) ? 'eyeOff' : 'eye', { size: 'action' })}</span>`
       : `<span class="type-badge t-${esc(type)}">${esc(info.label)}</span>`;
     return `<div class="entry-row" data-id="${esc(e.id)}" data-type="${esc(type)}">
       <div class="erow" data-act="open-detail" data-id="${esc(e.id)}" role="button" tabindex="0" title="Ver detalle">
         ${typeIconHtml(e)}
         <span class="erow-main">
-          <span class="erow-title">${esc(title)}${weak ? `<span class="erow-flag" title="Contraseña débil">${AppIcon('triangleAlert', { size: 'action' })}</span>` : ''}</span>
-          <span class="erow-sub">${esc(sub)}</span>
+          <span class="erow-title"><span data-i18n-skip>${esc(title)}</span>${weak ? `<span class="erow-flag" title="Contraseña débil">${AppIcon('triangleAlert', { size: 'action' })}</span>` : ''}</span>
+          <span class="erow-sub" data-i18n-skip>${esc(sub)}</span>
         </span>
         ${passHtml}
       </div>
@@ -1126,10 +1131,10 @@
         <button class="chip ${cat === 'favorites' ? 'blue' : ''}" data-act="set-cat" data-cat="favorites">${AppIcon('star', { size: 'action' })} Favoritos <span class="n">${S.stats.favorites || 0}</span></button>
         <button class="chip ${cat === 'weak' ? 'blue' : ''}" data-act="set-cat" data-cat="weak">${AppIcon('triangleAlert', { size: 'action' })} Débiles <span class="n">${S.health.weak || 0}</span></button>
         <button class="chip ${cat === 'reused' ? 'blue' : ''}" data-act="set-cat" data-cat="reused">${AppIcon('copy', { size: 'action' })} Repetidas <span class="n">${reusedCount}</span></button>
-        ${folders.map((f) => `<button class="chip ${cat === 'folder:' + f ? 'blue' : ''}" data-act="set-cat" data-cat="folder:${esc(f)}">${AppIcon('folder', { size: 'action' })} ${esc(f)}</button>`).join('')}
+        ${folders.map((f) => `<button class="chip ${cat === 'folder:' + f ? 'blue' : ''}" data-act="set-cat" data-cat="folder:${esc(f)}">${AppIcon('folder', { size: 'action' })} <span data-i18n-skip>${esc(f)}</span></button>`).join('')}
       </div>`;
     } else if (S.view === 'folder' && !S.query) {
-      chips = `<div class="chips-row"><button class="chip" data-act="nav" data-view="passwords">Todos los elementos</button>${folders.map((f) => `<button class="chip ${S.folder === f ? 'blue' : ''}" data-act="nav-folder" data-folder="${esc(f)}">${AppIcon('folder', { size: 'action' })} ${esc(f)}</button>`).join('')}</div>`;
+      chips = `<div class="chips-row"><button class="chip" data-act="nav" data-view="passwords">Todos los elementos</button>${folders.map((f) => `<button class="chip ${S.folder === f ? 'blue' : ''}" data-act="nav-folder" data-folder="${esc(f)}">${AppIcon('folder', { size: 'action' })} <span data-i18n-skip>${esc(f)}</span></button>`).join('')}</div>`;
     }
 
     const emptyTitle = S.query ? 'Sin resultados'
@@ -1190,8 +1195,8 @@
             <div class="erow">
               ${typeIconHtml(e)}
               <span class="erow-main">
-                <span class="erow-title">${esc(e.title || info.label)} ${typeBadge(type)}</span>
-                <span class="erow-sub">${esc(entrySummary(e) || '')} · Eliminado ${timeAgo(e.deletedAt)} · quedan ${e.daysLeft} ${e.daysLeft === 1 ? 'día' : 'días'}</span>
+                <span class="erow-title"><span data-i18n-skip>${esc(e.title || info.label)}</span> ${typeBadge(type)}</span>
+                <span class="erow-sub">${entrySummary(e) ? `<span data-i18n-skip>${esc(entrySummary(e))}</span> · ` : ''}<span>Eliminado ${timeAgo(e.deletedAt)}</span> · <span>${e.daysLeft === 1 ? 'queda 1 día' : `quedan ${e.daysLeft} días`}</span></span>
               </span>
             </div>
             <div class="row-tools trash-tools">
@@ -1314,8 +1319,22 @@
           </div>`}
         </div>
       </section>`;
+    const langNow = (window.VPI18N && window.VPI18N.getLang()) || 'es';
+    const langCard = `<section class="card settings-card" id="lang-card">
+        <div class="card-head" style="padding-left:0;padding-right:0"><h2>Idioma</h2></div>
+        <div class="kv">
+          <div class="kv-row">
+            <div class="k"><label for="set-language">Idioma de la interfaz</label><small>Elige el idioma de AsyncVault. Se aplica a todas sus vistas en este navegador.</small></div>
+            <div class="v"><select class="select" id="set-language" data-i18n-skip>
+              <option value="es" ${langNow === 'es' ? 'selected' : ''}>Español</option>
+              <option value="en" ${langNow === 'en' ? 'selected' : ''}>English</option>
+            </select></div>
+          </div>
+        </div>
+      </section>`;
     return `${topbar('Ajustes', 'Personaliza cómo protege AsyncVault tu bóveda.')}
     <div class="content" style="max-width:880px;display:flex;flex-direction:column;gap:18px">
+      ${langCard}
       ${cloudCard}
       <section class="card settings-card">
         <div class="card-head" style="padding-left:0;padding-right:0"><h2>Seguridad</h2></div>
@@ -1355,7 +1374,7 @@
         <div class="kv">
           <div class="kv-row">
             <div class="k"><label>Perfil de la bóveda</label><small>Nombre visible de la bóveda; la contraseña maestra no se guarda en ningún sitio.</small></div>
-            <div class="v" style="flex-wrap:wrap;gap:8px"><span class="chip">${AppIcon('userRound', { size: 'action' })} ${esc(meta.name || 'Sin nombre')}</span><span class="chip">${esc(meta.email || 'Sin correo')}</span></div>
+            <div class="v" style="flex-wrap:wrap;gap:8px"><span class="chip">${AppIcon('userRound', { size: 'action' })} <span data-i18n-skip>${esc(meta.name || 'Sin nombre')}</span></span><span class="chip" data-i18n-skip>${esc(meta.email || 'Sin correo')}</span></div>
           </div>
           <div class="kv-row">
             <div class="k"><label>Pista de recuperación</label><small>Se muestra si olvidas la contraseña maestra. Se guarda sin cifrar.</small></div>
@@ -1587,7 +1606,7 @@
       <section class="card" style="padding:8px 10px">
         ${recent.length ? recent.map((r) => `<div class="row" style="padding:10px 10px;gap:12px">
           <span class="q-ic" style="width:32px;height:32px;border-radius:10px;display:grid;place-items:center;background:${r.type === 'used' ? 'var(--blue-50)' : r.type === 'saved' ? 'var(--mint-50)' : 'var(--line-2)'};color:${r.type === 'used' ? 'var(--blue)' : r.type === 'saved' ? 'var(--mint-700)' : 'var(--muted)'};flex:none">${AppIcon(r.type === 'used' ? 'textCursorInput' : r.type === 'saved' ? 'plus' : r.type === 'copied' ? 'copy' : 'trash2', { size: 'heading' })}</span>
-          <div class="grow"><div style="font-weight:700;font-size:13.5px">${esc(r.title)}</div><div style="color:var(--muted);font-size:12.5px">${esc(r.text)}</div></div>
+          <div class="grow"><div style="font-weight:700;font-size:13.5px" data-i18n-skip>${esc(r.title)}</div><div style="color:var(--muted);font-size:12.5px">${esc(r.text)}</div></div>
           <span style="color:var(--faint);font-size:12px">${timeAgo(r.at)}</span>
         </div>`).join('') : `<div class="empty"><div class="empty-art">${AppIcon('history', { size: 'hero' })}</div><h3>Sin actividad todavía</h3><p>Cuando rellenes o guardes contraseñas verás aquí lo más reciente.</p></div>`}
       </section>
@@ -1697,6 +1716,12 @@
     }));
 
     // Ajustes
+    const langSel = document.getElementById('set-language');
+    if (langSel) langSel.addEventListener('change', async () => {
+      if (!window.VPI18N) return;
+      await window.VPI18N.setLanguage(langSel.value);
+      location.reload();
+    });
     const keep = document.getElementById('set-keep-session');
     if (keep) keep.addEventListener('change', async () => {
       const wanted = keep.checked;
@@ -2143,7 +2168,7 @@
             <input type="hidden" name="fileName" value="${esc(e.fileName || '')}">
             <input type="hidden" name="fileData" value="">
           </div>
-          <div class="file-info" id="entry-file-info">${e.fileData ? `${AppIcon('fileText', { size: 'action' })} ${esc(e.fileName || 'Archivo')} · ${formatBytes(e.fileSize || 0)} <button class="link-btn" type="button" data-act="remove-file">Quitar</button>` : 'Sin archivo adjunto.'}</div>
+          <div class="file-info" id="entry-file-info">${e.fileData ? `${AppIcon('fileText', { size: 'action' })} <span data-i18n-skip>${esc(e.fileName || 'Archivo')}</span> · ${formatBytes(e.fileSize || 0)} <button class="link-btn" type="button" data-act="remove-file">Quitar</button>` : 'Sin archivo adjunto.'}</div>
         </div>
         <label class="field"><span class="field-label">Nota <span style="color:var(--faint);font-weight:600">(opcional)</span></span><textarea class="textarea" name="notes" rows="2" maxlength="4000">${esc(e.notes || '')}</textarea></label>`;
     }
@@ -2194,7 +2219,7 @@
       const fi = dlg.querySelector('#entry-file');
       const infoEl = dlg.querySelector('#entry-file-info');
       const paintFile = () => {
-        infoEl.innerHTML = pickedFile.data ? `${AppIcon('fileText', { size: 'action' })} ${esc(pickedFile.name || 'Archivo')} · ${formatBytes(pickedFile.size || 0)} <button class="link-btn" type="button" data-act="remove-file">Quitar</button>` : 'Sin archivo adjunto.';
+        infoEl.innerHTML = pickedFile.data ? `${AppIcon('fileText', { size: 'action' })} <span data-i18n-skip>${esc(pickedFile.name || 'Archivo')}</span> · ${formatBytes(pickedFile.size || 0)} <button class="link-btn" type="button" data-act="remove-file">Quitar</button>` : 'Sin archivo adjunto.';
       };
       fi.addEventListener('change', () => {
         const f = fi.files && fi.files[0];
@@ -2304,7 +2329,7 @@
     const weak = isPass && scorePassword(e.password) <= 2;
     const dlg = document.createElement('dialog');
     dlg.className = 'dlg detail-dlg';
-    const folderChip = e.folder ? `<span class="chip">${AppIcon('folder', { size: 'action' })} ${esc(e.folder)}</span>` : '';
+    const folderChip = e.folder ? `<span class="chip">${AppIcon('folder', { size: 'action' })} <span data-i18n-skip>${esc(e.folder)}</span></span>` : '';
     const favChip = e.favorite ? `<span class="chip amber">${AppIcon('star', { size: 'action' })} Favorito</span>` : '';
     const headSub = isPass ? (shortUrl(e.url) || e.host || '') : [info.label, e.host || e.rpId || ''].filter(Boolean).join(' · ');
     let bodyHtml = '';
@@ -2316,7 +2341,7 @@
         <div class="field"><span class="field-label">Contraseña</span><div class="row"><div class="pv-pass masked grow" id="dp-${esc(e.id)}" style="font-family:var(--font-mono);font-size:13px;background:var(--line-2);border-radius:9px;height:38px;display:flex;align-items:center;padding:0 12px;letter-spacing:.1em;color:var(--muted)">••••••••••••</div><button class="icon-btn" data-act="detail-eye" data-id="${esc(e.id)}" title="Mostrar contraseña" aria-label="Mostrar contraseña">${AppIcon('eye', { size: 'action' })}</button><button class="icon-btn" data-act="detail-copy" data-id="${esc(e.id)}" title="Copiar contraseña" aria-label="Copiar contraseña">${AppIcon('copy', { size: 'action' })}</button></div>
           <div class="row" style="gap:6px;flex-wrap:wrap"><span class="chip ${weak ? 'rose' : 'mint'}">${weak ? 'Débil' : scoreLabel[scorePassword(e.password)]}</span>${folderChip}${favChip}${weak ? `<button class="link-btn" data-act="detail-suggest" style="font-size:12px">Generar una fuerte</button>` : ''}</div>
         </div>
-        ${e.notes ? `<div class="field"><span class="field-label">Nota</span><div class="textarea" style="min-height:0;background:var(--canvas);border-color:transparent;white-space:pre-wrap">${esc(e.notes)}</div></div>` : ''}
+        ${e.notes ? `<div class="field"><span class="field-label">Nota</span><div class="textarea" style="min-height:0;background:var(--canvas);border-color:transparent;white-space:pre-wrap" data-i18n-skip>${esc(e.notes)}</div></div>` : ''}
         <div class="usage"><span>Creada <b>${fmtDate(e.createdAt)}</b></span><span>Última vez <b>${e.lastUsedAt ? timeAgo(e.lastUsedAt) : 'nunca'}</b></span><span>Usos <b>${e.useCount || 0}</b></span><span>Copias <b>${e.copyCount || 0}</b></span></div>`;
       footHtml = `
         <button class="btn btn-danger-soft" data-act="detail-delete" data-id="${esc(e.id)}">${AppIcon('trash2', { size: 'action' })} Eliminar</button>
@@ -2329,9 +2354,9 @@
         ${detailValueRow('Sitio / dominio (RP)', e.rpId || e.host)}
         ${detailValueRow('Usuario', e.username)}
         ${detailValueRow('ID de la credencial', e.credentialId, { mono: true })}
-        ${e.publicKey ? `<div class="field"><span class="field-label">Clave pública</span><div class="textarea mono" style="min-height:0;background:var(--canvas);border-color:transparent;white-space:pre-wrap;word-break:break-all;font-size:12px">${esc(e.publicKey)}</div></div>` : ''}
+        ${e.publicKey ? `<div class="field"><span class="field-label">Clave pública</span><div class="textarea mono" style="min-height:0;background:var(--canvas);border-color:transparent;white-space:pre-wrap;word-break:break-all;font-size:12px" data-i18n-skip>${esc(e.publicKey)}</div></div>` : ''}
         <div class="row" style="gap:6px;flex-wrap:wrap">${folderChip}${favChip}</div>
-        ${e.notes ? `<div class="field"><span class="field-label">Nota</span><div class="textarea" style="min-height:0;background:var(--canvas);border-color:transparent;white-space:pre-wrap">${esc(e.notes)}</div></div>` : ''}
+        ${e.notes ? `<div class="field"><span class="field-label">Nota</span><div class="textarea" style="min-height:0;background:var(--canvas);border-color:transparent;white-space:pre-wrap" data-i18n-skip>${esc(e.notes)}</div></div>` : ''}
         <div class="usage"><span>Creada <b>${fmtDate(e.createdAt)}</b></span><span>Actualizada <b>${timeAgo(e.updatedAt)}</b></span></div>`;
       footHtml = `
         <button class="btn btn-danger-soft" data-act="detail-delete" data-id="${esc(e.id)}">${AppIcon('trash2', { size: 'action' })} Eliminar</button>
@@ -2340,7 +2365,7 @@
         <button class="btn btn-primary" data-act="detail-edit" data-id="${esc(e.id)}">${AppIcon('pencil', { size: 'action' })} Editar</button>`;
     } else if (type === 'note') {
       bodyHtml = `
-        <div class="field"><span class="field-label">Contenido</span><div class="textarea" style="min-height:120px;background:var(--canvas);border-color:transparent;white-space:pre-wrap">${esc(e.notes || '')}</div></div>
+        <div class="field"><span class="field-label">Contenido</span><div class="textarea" style="min-height:120px;background:var(--canvas);border-color:transparent;white-space:pre-wrap" data-i18n-skip>${esc(e.notes || '')}</div></div>
         <div class="row" style="gap:6px;flex-wrap:wrap">${folderChip}${favChip}</div>
         <div class="usage"><span>Creada <b>${fmtDate(e.createdAt)}</b></span><span>Actualizada <b>${timeAgo(e.updatedAt)}</b></span></div>`;
       footHtml = `
@@ -2359,7 +2384,7 @@
           <div class="field"><span class="field-label">CVV</span><div class="row"><input class="input mono" id="dp-cvv-${esc(e.id)}" type="password" value="${esc(e.cvv || '')}" readonly><button class="icon-btn" data-act="detail-eye-cvv" data-id="${esc(e.id)}" title="Mostrar CVV" aria-label="Mostrar CVV">${AppIcon('eye', { size: 'action' })}</button><button class="icon-btn" data-act="detail-copy-cvv" data-id="${esc(e.id)}" title="Copiar CVV" aria-label="Copiar CVV">${AppIcon('copy', { size: 'action' })}</button></div></div>
         </div>
         <div class="row" style="gap:6px;flex-wrap:wrap">${folderChip}${favChip}</div>
-        ${e.notes ? `<div class="field"><span class="field-label">Nota</span><div class="textarea" style="min-height:0;background:var(--canvas);border-color:transparent;white-space:pre-wrap">${esc(e.notes)}</div></div>` : ''}
+        ${e.notes ? `<div class="field"><span class="field-label">Nota</span><div class="textarea" style="min-height:0;background:var(--canvas);border-color:transparent;white-space:pre-wrap" data-i18n-skip>${esc(e.notes)}</div></div>` : ''}
         <div class="usage"><span>Creada <b>${fmtDate(e.createdAt)}</b></span><span>Actualizada <b>${timeAgo(e.updatedAt)}</b></span></div>`;
       footHtml = `
         <button class="btn btn-danger-soft" data-act="detail-delete" data-id="${esc(e.id)}">${AppIcon('trash2', { size: 'action' })} Eliminar</button>
@@ -2374,7 +2399,7 @@
         ${row('Empresa', e.company)}
         ${row('Dirección', e.address)}
         <div class="row" style="gap:6px;flex-wrap:wrap">${folderChip}${favChip}</div>
-        ${e.notes ? `<div class="field"><span class="field-label">Nota</span><div class="textarea" style="min-height:0;background:var(--canvas);border-color:transparent;white-space:pre-wrap">${esc(e.notes)}</div></div>` : ''}
+        ${e.notes ? `<div class="field"><span class="field-label">Nota</span><div class="textarea" style="min-height:0;background:var(--canvas);border-color:transparent;white-space:pre-wrap" data-i18n-skip>${esc(e.notes)}</div></div>` : ''}
         <div class="usage"><span>Creada <b>${fmtDate(e.createdAt)}</b></span><span>Actualizada <b>${timeAgo(e.updatedAt)}</b></span></div>`;
       footHtml = `
         <button class="btn btn-danger-soft" data-act="detail-delete" data-id="${esc(e.id)}">${AppIcon('trash2', { size: 'action' })} Eliminar</button>
@@ -2387,9 +2412,9 @@
         ${detailValueRow('Número', e.documentNumber, { mono: true })}
         ${detailValueRow('Titular', e.documentHolder)}
         <div class="field-row-2">${detailValueRow('Caducidad', e.documentExpiry)}${detailValueRow('Organismo emisor', e.documentIssuer)}</div>
-        ${e.hasFile || e.fileName ? `<div class="field"><span class="field-label">Archivo adjunto</span><div class="file-info">${AppIcon('fileText', { size: 'action' })} ${esc(e.fileName || 'Archivo')} · ${formatBytes(e.fileSize || 0)} ${e.hasFile ? `<button class="btn btn-outline btn-sm" data-act="detail-download" data-id="${esc(e.id)}">${AppIcon('download', { size: 'action' })} Descargar</button>` : ''}</div></div>` : ''}
+        ${e.hasFile || e.fileName ? `<div class="field"><span class="field-label">Archivo adjunto</span><div class="file-info">${AppIcon('fileText', { size: 'action' })} <span data-i18n-skip>${esc(e.fileName || 'Archivo')}</span> · ${formatBytes(e.fileSize || 0)} ${e.hasFile ? `<button class="btn btn-outline btn-sm" data-act="detail-download" data-id="${esc(e.id)}">${AppIcon('download', { size: 'action' })} Descargar</button>` : ''}</div></div>` : ''}
         <div class="row" style="gap:6px;flex-wrap:wrap">${folderChip}${favChip}</div>
-        ${e.notes ? `<div class="field"><span class="field-label">Nota</span><div class="textarea" style="min-height:0;background:var(--canvas);border-color:transparent;white-space:pre-wrap">${esc(e.notes)}</div></div>` : ''}
+        ${e.notes ? `<div class="field"><span class="field-label">Nota</span><div class="textarea" style="min-height:0;background:var(--canvas);border-color:transparent;white-space:pre-wrap" data-i18n-skip>${esc(e.notes)}</div></div>` : ''}
         <div class="usage"><span>Creada <b>${fmtDate(e.createdAt)}</b></span><span>Actualizada <b>${timeAgo(e.updatedAt)}</b></span></div>`;
       footHtml = `
         <button class="btn btn-danger-soft" data-act="detail-delete" data-id="${esc(e.id)}">${AppIcon('trash2', { size: 'action' })} Eliminar</button>
@@ -2401,7 +2426,7 @@
     dlg.innerHTML = `
       <div class="detail-head">
         ${typeIconHtml(e)}
-        <div class="grow"><h2 class="truncate">${esc(e.title || info.label)}</h2><span class="url">${esc(headSub)}</span></div>
+        <div class="grow"><h2 class="truncate" data-i18n-skip>${esc(e.title || info.label)}</h2><span class="url" data-i18n-skip>${esc(headSub)}</span></div>
         <button class="icon-btn dlg-close" type="button" data-act="x" title="Cerrar" aria-label="Cerrar" style="margin:0">${AppIcon('x', { size: 'action' })}</button>
       </div>
       <div class="detail-body">${bodyHtml}</div>
@@ -2707,6 +2732,10 @@
     const h = parseHash();
     if (h.entry) openDetail(h.entry);
     else if (h.view) { S.view = h.view; render(); }
+  });
+
+  if (window.VPI18N) window.VPI18N.onChange(() => {
+    if (S.screen === 'app' || S.screen === 'gate') render();
   });
 
   boot().catch((err) => {

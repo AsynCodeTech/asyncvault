@@ -546,3 +546,42 @@ dialog.dlg.dlg-wide { width: min(520px, calc(100vw - 28px)); }
     transition-duration: .001ms !important;
   }
 }
+
+/* ---------- selector de idioma (cuando el navegador no es ES ni EN) ---------- */
+.vp-lang-chooser {
+  position: fixed; inset: 0; z-index: 2147483000;
+  display: grid; place-items: center; padding: 22px;
+  background: rgba(23, 35, 44, .62);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  font-family: var(--font-body); color: var(--ink);
+}
+.vp-lang-card {
+  width: min(410px, 100%);
+  padding: 28px 26px 24px;
+  border-radius: var(--r-xl);
+  border: 1px solid var(--line);
+  background: #fff;
+  box-shadow: 0 30px 70px -26px rgba(15, 26, 34, .55);
+  text-align: center;
+}
+.vp-lang-brand {
+  font-family: var(--font-display); font-size: 13px; font-weight: 700;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--orange-text);
+}
+.vp-lang-title {
+  margin: 12px 0 0; font-family: var(--font-display);
+  font-size: 21px; line-height: 1.25; letter-spacing: -.03em; font-weight: 700;
+}
+.vp-lang-title span { display: inline-block; font-size: 16px; font-weight: 600; color: var(--ink-2); }
+.vp-lang-sub { margin: 10px 0 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.vp-lang-sub span { display: inline-block; color: var(--faint); font-size: 12.5px; }
+.vp-lang-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; }
+.vp-lang-opts button {
+  appearance: none; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--canvas); color: var(--ink);
+  padding: 13px 12px; font: inherit; font-size: 14px; font-weight: 700;
+  cursor: pointer; transition: transform .12s var(--ease), border-color .12s ease, background .12s ease;
+}
+.vp-lang-opts button:hover { border-color: var(--orange); background: var(--accent-soft); transform: translateY(-1px); }
+.vp-lang-opts button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--focus-halo); border-color: var(--focus-border); }
+.vp-lang-opts button:disabled { opacity: .6; cursor: default; transform: none; }

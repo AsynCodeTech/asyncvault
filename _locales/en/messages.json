@@ -1,0 +1,10 @@
+{
+  "appName": {
+    "message": "AsyncVault · password manager",
+    "description": "Extension name"
+  },
+  "appDesc": {
+    "message": "AES-256-GCM encrypted vault: neither the server nor third parties can read your passwords, cards, notes and documents.",
+    "description": "Short extension description"
+  }
+}

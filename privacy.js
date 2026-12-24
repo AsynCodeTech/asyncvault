@@ -11,17 +11,21 @@
   const enc = new TextEncoder();
 
   const $ = (id) => document.getElementById(id);
-  const setState = (el, text, cls) => { if (!el) return; el.textContent = text; el.classList.remove('ok', 'bad'); if (cls) el.classList.add(cls); };
+  const T = (value) => {
+    try { return window.VPI18N ? window.VPI18N.translateTextValue(value) : value; } catch { return value; }
+  };
+  const setState = (el, text, cls) => { if (!el) return; el.textContent = T(text); el.classList.remove('ok', 'bad'); if (cls) el.classList.add(cls); };
   const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
   const sha256 = async (data) => hex(await crypto.subtle.digest('SHA-256', typeof data === 'string' ? enc.encode(data) : data));
 
   // Espejo exacto de scripts/build-sello.mjs: archivos ordenados por ruta.
   const FILES = [
+    '_locales/en/messages.json', '_locales/es/messages.json',
     'assets/fonts/manrope-latin-ext.woff2', 'assets/fonts/manrope-latin.woff2',
     'assets/fonts/sora-latin-ext.woff2', 'assets/fonts/sora-latin.woff2',
     'background.core.js', 'background.js', 'content.js',
     'icons/icon-128.png', 'icons/icon-16.png', 'icons/icon-32.png', 'icons/icon-48.png', 'icons/icon.svg', 'icons/mark.svg',
-    'lib/cloud.js', 'lib/code-verify.js', 'lib/crypto.js', 'lib/icons.js', 'lib/util.js', 'lib/vault.js',
+    'lib/cloud.js', 'lib/code-verify.js', 'lib/crypto.js', 'lib/i18n.js', 'lib/icons.js', 'lib/util.js', 'lib/vault.js',
     'manifest.json', 'panel.html', 'panel.js', 'popup.html', 'popup.js',
     'privacy.html', 'privacy.js', 'styles/code-verify.css', 'styles/common.css', 'styles/content.css', 'styles/panel.css', 'styles/popup.css', 'styles/privacy.css', 'styles/shared.css',
     'welcome.html', 'welcome.js',
@@ -75,11 +79,11 @@
     try {
       localSeal = await computeFromFiles(list);
     } catch (e) {
-      hashEl.textContent = 'No disponible';
+      hashEl.textContent = T('No disponible');
       setState(state, e && e.message ? e.message : 'No se pudo calcular la huella.', 'bad');
       return;
     }
-    $('seal-count').textContent = `${localSeal.fileCount} archivos`;
+    $('seal-count').textContent = T(`${localSeal.fileCount} archivos`);
     hashEl.textContent = localSeal.sha256;
     listEl.innerHTML = '';
     for (const f of localSeal.files) {
@@ -164,6 +168,13 @@
   // Exponer el cómputo para pruebas y para quien quiera auditarlo desde la consola.
   window.VPPrivacy = { FILES, computeFromFiles, checkCoherence };
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);
-  else wire();
+  async function start() {
+    if (window.VPI18N) {
+      const info = await window.VPI18N.ready;
+      if (info && info.needsChoice) { window.VPI18N.showChooser(); return; }
+    }
+    wire();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
 })();

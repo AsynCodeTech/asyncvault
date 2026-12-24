@@ -76,6 +76,10 @@
   /* Carga inicial                                                     */
   /* ---------------------------------------------------------------- */
   async function boot() {
+    if (window.VPI18N) {
+      const info = await window.VPI18N.ready;
+      if (info && info.needsChoice) { window.VPI18N.showChooser(); return; }
+    }
     const [st, settings] = await Promise.all([api({ type: 'vp:status' }), api({ type: 'vp:settings' })]);
     Object.assign(S.settings, settings || {});
     if (!st.configured) {
@@ -475,7 +479,7 @@
     const user = first.username || first.title || 'Sin usuario';
     return `<div class="site-chip" role="group" aria-label="Credencial para ${esc(site.host)}">
       <span class="site-chip-dot" aria-hidden="true"></span>
-      <span class="site-chip-text" title="${esc(user)} · ${esc(site.host)}">${esc(user)} · ${esc(site.host)}</span>
+      <span class="site-chip-text" title="${esc(user)} · ${esc(site.host)}" data-i18n-skip>${esc(user)} · ${esc(site.host)}</span>
       <button class="site-chip-fill" type="button" data-act="fill" data-id="${esc(first.id)}">Rellenar</button>
     </div>`;
   }
@@ -494,8 +498,8 @@
     return `<div class="item${onSite ? ' is-site' : ''}" role="button" tabindex="0" data-act="toggle-item" data-id="${id}" aria-label="${esc(name)}">
         ${iconHtml(e)}
         <span class="item-main">
-          <span class="item-title">${esc(name)}</span>
-          <span class="item-sub">${esc(sub)}</span>
+          <span class="item-title" data-i18n-skip>${esc(name)}</span>
+          <span class="item-sub" data-i18n-skip>${esc(sub)}</span>
         </span>
         ${flag}
         ${!isPass ? `<span class="type-badge t-${esc(type)}">${esc(info.label)}</span>` : ''}
@@ -562,7 +566,7 @@
 
   function detailKv(label, value, raw) {
     if (value === null || value === undefined || value === '') return '';
-    return `<div class="detail-field"><div class="df-main"><span class="df-label">${esc(label)}</span><span class="df-value">${raw ? value : esc(value)}</span></div></div>`;
+    return `<div class="detail-field"><div class="df-main"><span class="df-label">${esc(label)}</span><span class="df-value" data-i18n-skip>${raw ? value : esc(value)}</span></div></div>`;
   }
 
   /* ------------------------- lista principal ----------------------- */
@@ -625,20 +629,20 @@
         <div class="detail-field">
           <button class="df-copy" type="button" data-act="copy-field" data-field="username" data-id="${esc(entry.id)}" aria-label="Copiar usuario">
             <span class="df-label">Usuario</span>
-            <span class="df-value" id="df-user-${esc(entry.id)}">${esc(entry.username || 'Sin usuario')}</span>
+            <span class="df-value" id="df-user-${esc(entry.id)}"${(entry.username || entry.title) ? ' data-i18n-skip' : ''}>${esc(entry.username || 'Sin usuario')}</span>
           </button>
         </div>
         <div class="detail-field">
           <button class="df-copy" type="button" data-act="copy-field" data-field="password" data-id="${esc(entry.id)}" aria-label="Copiar contraseña">
             <span class="df-label">Contraseña</span>
-            <span class="df-value pv-pass ${revealed ? '' : 'masked'}" id="pv-pass-${esc(entry.id)}">${revealed ? esc(entry.password || '') : '••••••••••••'}</span>
+            <span class="df-value pv-pass ${revealed ? '' : 'masked'}" id="pv-pass-${esc(entry.id)}"${revealed ? ' data-i18n-skip' : ''}>${revealed ? esc(entry.password || '') : '••••••••••••'}</span>
           </button>
           <button class="icon-btn df-btn" type="button" data-act="toggle-reveal" data-id="${esc(entry.id)}" title="${revealed ? 'Ocultar contraseña' : 'Mostrar contraseña'}" aria-label="${revealed ? 'Ocultar contraseña' : 'Mostrar contraseña'}">${AppIcon(revealed ? 'eyeOff' : 'eye', { size: 'action' })}</button>
         </div>
         ${entry.url || entry.host ? `<div class="detail-field">
           <button class="df-copy" type="button" data-act="copy-field" data-field="url" data-id="${esc(entry.id)}" aria-label="Copiar sitio web">
             <span class="df-label">Sitio web</span>
-            <span class="df-value">${esc(shortUrl(entry.url || entry.host || ''))}</span>
+            <span class="df-value" data-i18n-skip>${esc(shortUrl(entry.url || entry.host || ''))}</span>
           </button>
         </div>` : ''}
       </div>`;
@@ -646,7 +650,7 @@
       extra = `<div class="detail-meter">${strengthHtml(score, false)}</div>
         <p class="detail-updated">Modificada el ${esc(fmtDate(entry.updatedAt || entry.createdAt))}</p>`;
     } else if (type === 'note') {
-      fields = `<div class="detail-group"><div class="detail-field detail-field-block"><div class="df-main"><span class="df-label">Contenido</span><div class="df-value detail-note">${esc(entry.notes || 'Nota vacía')}</div></div></div></div>`;
+      fields = `<div class="detail-group"><div class="detail-field detail-field-block"><div class="df-main"><span class="df-label">Contenido</span><div class="df-value detail-note"${entry.notes ? ' data-i18n-skip' : ''}>${esc(entry.notes || 'Nota vacía')}</div></div></div></div>`;
       primary = `<button class="detail-primary" type="button" data-act="copy-pass" data-id="${esc(entry.id)}">${AppIcon('copy', { size: 'action' })} Copiar nota</button>`;
     } else if (type === 'card') {
       const num = revealed ? String(entry.cardNumber || '').replace(/(\d{4})(?=\d)/g, '$1 ') : maskCardNumber(entry.cardNumber);
@@ -703,7 +707,7 @@
       <div class="detail-scroll content" id="detail-scroll">
         <div class="detail-hero">
           <div class="detail-avatar">${iconHtml(entry)}</div>
-          <h1 class="detail-domain">${esc(name)}</h1>
+          <h1 class="detail-domain" data-i18n-skip>${esc(name)}</h1>
           <div class="detail-status ${statusClass}"><span class="status-dot"></span><span>${esc(statusLabel)}</span></div>
         </div>
         ${fields}
@@ -1815,7 +1819,7 @@
         <div class="field-row-2">${inp('Caducidad (opcional)', 'documentExpiry', e.documentExpiry, '', 'type="date"')}${inp('Organismo emisor (opcional)', 'documentIssuer', e.documentIssuer, 'DGP, Ministerio…')}</div>
         <div class="field"><span class="field-label">Archivo adjunto <span style="color:var(--faint);font-weight:600">(opcional, máx. 1 MB)</span></span>
           <input class="input" id="entry-file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.json,.doc,.docx">
-          <div class="file-info" id="entry-file-info">${e.fileData ? `${AppIcon('fileText', { size: 'action' })} ${esc(e.fileName || 'Archivo')} · ${formatBytes(e.fileSize || 0)} <button class="link-btn" type="button" data-act="remove-file">Quitar</button>` : 'Sin archivo adjunto.'}</div>
+          <div class="file-info" id="entry-file-info">${e.fileData ? `${AppIcon('fileText', { size: 'action' })} <span data-i18n-skip>${esc(e.fileName || 'Archivo')}</span> · ${formatBytes(e.fileSize || 0)} <button class="link-btn" type="button" data-act="remove-file">Quitar</button>` : 'Sin archivo adjunto.'}</div>
         </div>
         <label class="field"><span class="field-label">Nota <span style="color:var(--faint);font-weight:600">(opcional)</span></span><textarea class="textarea" name="notes" maxlength="4000" rows="2">${esc(e.notes || '')}</textarea></label>`;
     }
@@ -1934,7 +1938,7 @@
     if (type === 'document') {
       const fi = dlg.querySelector('#entry-file');
       const infoEl = dlg.querySelector('#entry-file-info');
-      const paintFile = () => { infoEl.innerHTML = pickedFile.data ? `${AppIcon('fileText', { size: 'action' })} ${esc(pickedFile.name || 'Archivo')} · ${formatBytes(pickedFile.size || 0)} <button class="link-btn" type="button" data-act="remove-file">Quitar</button>` : 'Sin archivo adjunto.'; };
+      const paintFile = () => { infoEl.innerHTML = pickedFile.data ? `${AppIcon('fileText', { size: 'action' })} <span data-i18n-skip>${esc(pickedFile.name || 'Archivo')}</span> · ${formatBytes(pickedFile.size || 0)} <button class="link-btn" type="button" data-act="remove-file">Quitar</button>` : 'Sin archivo adjunto.'; };
       fi.addEventListener('change', () => {
         const f = fi.files && fi.files[0]; if (!f) return;
         if (f.size > DOC_MAX_BYTES) { errEl.textContent = 'El archivo es demasiado grande (máximo 1 MB).'; fi.value = ''; return; }
@@ -2138,6 +2142,9 @@
       app.querySelector('#search-input')?.focus();
     }
   });
+
+  /* cambiar de idioma desde otra vista: re-render para refrescar fechas y etiquetas */
+  if (window.VPI18N) window.VPI18N.onChange(() => { if (S.screen !== 'loading') render(); });
 
   /* iniciar */
   boot().catch((err) => {

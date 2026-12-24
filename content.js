@@ -58,6 +58,14 @@
   layer.id = 'vp-layer';
   layer.style.cssText = 'all: initial; position: fixed; inset: 0; width: 0; height: 0; overflow: visible; display: block; margin: 0; padding: 0; border: 0; pointer-events: none; z-index: 2147483646;';
   shadow.appendChild(layer);
+  // Traducción automática de la tarjeta incrustada (shadow DOM) cuando el idioma es inglés.
+  const I18N = window.VPI18N || null;
+  if (I18N) {
+    I18N.observe(layer);
+    I18N.onChange(() => {
+      if (state.card && state.card.kind === 'card') { renderCard(); positionCard(); I18N.localize(layer); }
+    });
+  }
   // Estilos en línea del host: algunas páginas aplican reglas globales a `div`
   // (p. ej. `div { display: block !important; position: static !important }`)
   // que romperían la capa `fixed` de la tarjeta. Los tokens del tema
@@ -262,8 +270,10 @@
   }
 
   function policySummary(pol) {
-    const bits = [pol.lower && 'minúscula', pol.upper && 'mayúscula', pol.digits && 'número', pol.symbols && 'símbolo'].filter(Boolean);
-    return bits.length ? `${pol.length} caracteres, ${bits.join(', ')}` : `${pol.length} caracteres`;
+    const I = window.VPI18N;
+    const tr = (s) => (I ? I.t(s) : s);
+    const bits = [pol.lower && tr('minúscula'), pol.upper && tr('mayúscula'), pol.digits && tr('número'), pol.symbols && tr('símbolo')].filter(Boolean);
+    return bits.length ? `${pol.length} ${tr('caracteres')}, ${bits.join(', ')}` : `${pol.length} ${tr('caracteres')}`;
   }
 
   /** Campos de contraseña del mismo formulario que `passField` (principal y repetición). */
@@ -433,8 +443,8 @@
           <button class="vp-item ${t && state.card && state.card.currentId === t.id ? 'is-current' : ''}" data-idx="${t ? '' : ''}" data-tid="${esc(t ? t.id : '')}" type="button" title="Usar esta contraseña guardada">
             ${siteIconHtml(t || {})}
             <span class="vp-item-main">
-              <span class="vp-item-name">${esc((t && (t.username || t.title)) || 'Sin usuario')}</span>
-              <span class="vp-item-sub">${t && t.username && t.title && t.title !== t.username ? esc(t.title) + ' · ' : ''}${esc(t && t.host ? t.host : '')}${t && t.count > 1 ? ' · ' + t.count + ' contraseñas' : ''}</span>
+              <span class="vp-item-name"${(t && (t.username || t.title)) ? ' data-i18n-skip' : ''}>${esc((t && (t.username || t.title)) || 'Sin usuario')}</span>
+              <span class="vp-item-sub">${t && t.username && t.title && t.title !== t.username ? `<span data-i18n-skip>${esc(t.title)}</span> · ` : ''}<span data-i18n-skip>${esc(t && t.host ? t.host : '')}</span>${t && t.count > 1 ? ` · <span>${t.count} contraseñas</span>` : ''}</span>
             </span>
             <span class="vp-fill">${AppIcon('textCursorInput', { size: 'action' })}Usar</span>
           </button>`;
@@ -452,12 +462,12 @@
 
     if (state.mode === 'email') {
       title = 'Correos guardados';
-      sub = `${esc(HOST)} · ${tldrs.length} ${tldrs.length === 1 ? 'correo' : 'correos'}`;
+      sub = `<span data-i18n-skip>${esc(HOST)}</span> · ${tldrs.length} ${tldrs.length === 1 ? 'correo' : 'correos'}`;
       body = [...tldrs.map(suggestionHtml)].join('');
       foot = `<span>Selecciona el correo para rellenar el campo</span><button class="vp-link" data-act="open" type="button">Abrir bóveda</button>`;
     } else if (state.mode === 'signup') {
       title = 'Sugerencias para tu registro';
-      sub = esc(HOST);
+      sub = `<span data-i18n-skip>${esc(HOST)}</span>`;
       const policyLine = pw ? `Política de la página: <b>${esc(policySummary(pw.policy))}</b>.` : '';
       const confirmWarn = pw && pw.conflict ? `<p class="vp-warn">${AppIcon('triangleFill', { size: 'action' })}<span>La confirmación tiene otra contraseña: al usarla se reemplaza.</span></p>` : '';
       body = `
@@ -482,7 +492,7 @@
     } else {
       const count = tldrs.length;
       title = count ? 'Credenciales guardadas' : 'AsyncVault';
-      sub = `${esc(HOST)}${count ? ` · ${count} ${count === 1 ? 'guardada' : 'guardadas'}` : ''}`;
+      sub = `<span data-i18n-skip>${esc(HOST)}</span>${count ? ` · ${count} ${count === 1 ? 'guardada' : 'guardadas'}` : ''}`;
       body = count
         ? tldrs.map(suggestionHtml).join('')
         : `<div class="vp-empty">
@@ -696,8 +706,8 @@
           <button class="vp-item vp-email-item" data-email="${esc(m.email)}" type="button" title="Usar ${esc(m.email)}">
             <span class="vp-email-avatar">${esc((m.email || '?').charAt(0).toUpperCase())}</span>
             <span class="vp-item-main">
-              <span class="vp-item-name">${esc(m.email)}</span>
-              <span class="vp-item-sub">${m.host ? esc(m.host) : 'guardado en tu bóveda'}</span>
+              <span class="vp-item-name" data-i18n-skip>${esc(m.email)}</span>
+              <span class="vp-item-sub">${m.host ? `<span data-i18n-skip>${esc(m.host)}</span>` : 'guardado en tu bóveda'}</span>
             </span>
             <span class="vp-fill">${AppIcon('check', { size: 'action' })}Usar</span>
           </button>`).join('')}
@@ -1008,8 +1018,8 @@
           <div class="vp-save-text">
             <strong>${existing ? 'Actualizar contraseña' : '¿Guardar usuario y contraseña en AsyncVault?'}</strong>
             <p>${existing
-              ? `Ya tienes una entrada para <b>${esc(saveHost)}</b>. ¿Quieres reemplazar la contraseña guardada?`
-              : `Se guardará para <b>${esc(saveHost)}</b>${data.username ? ` como <b>${esc(data.username)}</b>` : ''}.`}</p>
+              ? `Ya tienes una entrada para <b data-i18n-skip>${esc(saveHost)}</b>. ¿Quieres reemplazar la contraseña guardada?`
+              : `Se guardará para <b data-i18n-skip>${esc(saveHost)}</b>${data.username ? ` como <b data-i18n-skip>${esc(data.username)}</b>` : ''}.`}</p>
           </div>
           <button class="icon-btn sm" data-act="x" type="button" title="Cerrar" aria-label="Cerrar">${AppIcon('x', { size: 'action' })}</button>
         </div>

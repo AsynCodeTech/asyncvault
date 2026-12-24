@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "AsyncVault · gestor de contraseñas",
+  "default_locale": "es",
+  "name": "__MSG_appName__",
   "short_name": "AsyncVault",
   "version": "1.0.0",
-  "description": "Bóveda cifrada con AES-256-GCM: ni el servidor ni terceros pueden leer tus contraseñas, tarjetas, notas y documentos.",
+  "description": "__MSG_appDesc__",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/icon-16.png",
@@ -42,6 +43,7 @@
       ],
       "js": [
         "lib/icons.js",
+        "lib/i18n.js",
         "lib/util.js",
         "content.js"
       ],

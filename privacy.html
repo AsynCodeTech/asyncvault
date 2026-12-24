@@ -32,10 +32,10 @@
   <main id="top">
     <section class="pv-hero">
       <div class="pv-wrap pv-hero-in">
-        <span class="pv-kicker">Transparencia por diseño</span>
-        <h1>Tus claves y tarjetas son solo tuyas.</h1>
-        <p class="pv-lead">AsyncVault cifra todo en tu dispositivo <b>antes</b> de guardarlo. Tu contraseña maestra nunca se envía ni se guarda en un servidor: sin ella, tu bóveda es un bloque ilegible para cualquiera. <b>Ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</b></p>
-        <div class="pv-pills">
+        <span class="pv-kicker" data-i18n-html="pv.kicker">Transparencia por diseño</span>
+        <h1 data-i18n-html="pv.h1">Tus claves y tarjetas son solo tuyas.</h1>
+        <p class="pv-lead" data-i18n-html="pv.lead">AsyncVault cifra todo en tu dispositivo <b>antes</b> de guardarlo. Tu contraseña maestra nunca se envía ni se guarda en un servidor: sin ella, tu bóveda es un bloque ilegible para cualquiera. <b>Ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</b></p>
+        <div class="pv-pills" data-i18n-html="pv.pills">
           <span class="pv-pill">AES-256-GCM</span>
           <span class="pv-pill">PBKDF2-SHA256 · 310 000 iteraciones</span>
           <span class="pv-pill">Sin analítica ni rastreo</span>
@@ -48,7 +48,7 @@
     <section class="pv-wrap pv-sec" id="quien">
       <h2>Quién puede ver cada dato</h2>
       <p class="pv-sub">Resumen directo, sin letra pequeña.</p>
-      <div class="pv-table" role="table" aria-label="Quién puede ver cada dato">
+      <div class="pv-table" role="table" aria-label="Quién puede ver cada dato" data-i18n-html="pv.table">
         <div class="pv-tr pv-th" role="row">
           <div role="columnheader">Parte</div>
           <div role="columnheader">Qué puede ver</div>
@@ -80,7 +80,7 @@
     <section class="pv-wrap pv-sec" id="como">
       <h2>Cómo se protege</h2>
       <p class="pv-sub">Lo que hace la extensión, en cuatro ideas.</p>
-      <div class="pv-grid">
+      <div class="pv-grid" data-i18n-html="pv.grid">
         <article class="pv-card">
           <h3>Cifrado en tu equipo</h3>
           <p>Todo se cifra con <b>AES-256-GCM</b> antes de salir de memoria. La clave se deriva de tu contraseña maestra con <b>PBKDF2-SHA256</b> (310 000 iteraciones y sal aleatoria de 16 bytes), cada guardado usa un IV nuevo y el contenido va autenticado con un AAD que incluye el identificador de la bóveda.</p>
@@ -122,7 +122,7 @@
           <button class="pv-btn" type="button" id="seal-recheck">Comprobar coherencia</button>
           <span class="pv-seal-state" id="seal-state" role="status" aria-live="polite"></span>
         </div>
-        <p class="pv-seal-note">La huella se calcula <b>aquí mismo</b>, en tu navegador, leyendo los archivos de la extensión instalada con la misma regla que el sello publicado en <code>integrity.json</code>: para cada archivo, en orden de ruta, <code>ruta + NUL + tamaño + contenido</code>, y después un SHA-256 del conjunto.</p>
+        <p class="pv-seal-note" data-i18n-html="pv.sealNote">La huella se calcula <b>aquí mismo</b>, en tu navegador, leyendo los archivos de la extensión instalada con la misma regla que el sello publicado en <code>integrity.json</code>: para cada archivo, en orden de ruta, <code>ruta + NUL + tamaño + contenido</code>, y después un SHA-256 del conjunto.</p>
         <details class="pv-seal-files" id="seal-files-wrap">
           <summary>Archivos incluidos en el sello</summary>
           <div id="seal-files" class="pv-seal-files-list">—</div>
@@ -141,7 +141,7 @@
     <section class="pv-wrap pv-sec" id="verificar">
       <h2>Cómo puedes comprobarlo</h2>
       <p class="pv-sub">No hace falta confiar por fe.</p>
-      <ol class="pv-steps">
+      <ol class="pv-steps" data-i18n-html="pv.steps">
         <li><b>Sin conexión.</b> Desconecta la red y desbloquea la bóveda: podrás ver, copiar y rellenar tus datos sin ninguna petición.</li>
         <li><b>DevTools → Red.</b> Abre las herramientas de desarrollo mientras desbloqueas o guardas: no sale ningún dato en claro; con la sincronización activa solo viaja el bloque cifrado <code>{ iv, data }</code>.</li>
         <li><b>Permisos acotados.</b> En <code>chrome://extensions</code> verás <code>storage</code>, <code>unlimitedStorage</code>, <code>tabs</code>, <code>alarms</code>, <code>clipboardRead</code> y acceso a <code>https://hub.asyncode.cl</code>; el content script solo se ejecuta en páginas <code>http</code>/<code>https</code> para detectar formularios de acceso y rellenarlos cuando tú lo pides. El portapapeles solo se lee para vaciarlo tras copiar una contraseña; nunca se envía nada.</li>
@@ -149,14 +149,14 @@
         <li><b>Recalcula el sello.</b> Copia la carpeta de la extensión y ejecuta <code>node scripts/build-sello.mjs</code>: el resultado debe coincidir con la huella de esta página y con la publicada. Si alguien modificó un archivo —aunque sea un solo carácter— la huella cambia.</li>
         <li><b>Buenas prácticas.</b> Activa el bloqueo automático y usa «Mantener sesión» solo en un equipo de confianza.</li>
       </ol>
-      <p class="pv-code-hint">Regla del sello, en pocas líneas: <code>SHA-256( para cada archivo: ruta_relativa + 0x00 + tamaño_en_bytes + contenido )</code>, con archivos ordenados por ruta y excluyendo <code>tests/</code>, <code>scripts/</code>, <code>store/</code>, <code>README.md</code>, <code>logo.png</code> e <code>integrity.json</code>.</p>
+      <p class="pv-code-hint" data-i18n-html="pv.codeHint">Regla del sello, en pocas líneas: <code>SHA-256( para cada archivo: ruta_relativa + 0x00 + tamaño_en_bytes + contenido )</code>, con archivos ordenados por ruta y excluyendo <code>tests/</code>, <code>scripts/</code>, <code>store/</code>, <code>README.md</code>, <code>logo.png</code> e <code>integrity.json</code>.</p>
     </section>
 
     <section class="pv-wrap pv-sec" id="limites">
       <div class="pv-limits">
         <h2>Límites honestos</h2>
-        <p class="pv-sub">Lo que AsyncVault <b>no</b> puede prometer, dicho claramente.</p>
-        <ul class="pv-list">
+        <p class="pv-sub" data-i18n-html="pv.limitsSub">Lo que AsyncVault <b>no</b> puede prometer, dicho claramente.</p>
+        <ul class="pv-list" data-i18n-html="pv.limits">
           <li><b>Si olvidas la contraseña maestra no hay recuperación posible.</b> Ni el desarrollador ni nadie puede descifrar la bóveda.</li>
           <li><b>La pista se guarda sin cifrar</b> y se muestra en la pantalla de bloqueo: no escribas en ella datos sensibles.</li>
           <li><b>La copia JSON exportada va en claro:</b> guárdala en un lugar seguro y bórrala cuando termines.</li>
@@ -169,7 +169,7 @@
     <section class="pv-wrap pv-sec" id="contacto">
       <h2>Responsable y contacto</h2>
       <p class="pv-sub">Quién está detrás de AsyncVault y cómo contactar.</p>
-      <article class="pv-card pv-contact">
+      <article class="pv-card pv-contact" data-i18n-html="pv.contact">
         <p><b>Titular:</b> Asyncode SpA, domiciliada en Santiago, Región Metropolitana, Chile.</p>
         <p><b>Contacto:</b> <a href="mailto:contacto@asyncode.cl">contacto@asyncode.cl</a> · Teléfono: +56 9 8319 9553.</p>
         <p><b>Política de privacidad pública:</b> <a href="https://hub.asyncode.cl/asyncvault/privacidad" target="_blank" rel="noopener">hub.asyncode.cl/asyncvault/privacidad</a>.</p>
@@ -187,6 +187,7 @@
   </footer>
 
   <noscript><p class="pv-wrap pv-noscript">Activa JavaScript para calcular la huella de integridad de esta copia; el resto de la página se lee igualmente.</p></noscript>
+  <script src="lib/i18n.js"></script>
   <script src="privacy.js"></script>
 </body>
 </html>
