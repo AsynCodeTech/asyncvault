@@ -144,12 +144,12 @@
       <ol class="pv-steps">
         <li><b>Sin conexión.</b> Desconecta la red y desbloquea la bóveda: podrás ver, copiar y rellenar tus datos sin ninguna petición.</li>
         <li><b>DevTools → Red.</b> Abre las herramientas de desarrollo mientras desbloqueas o guardas: no sale ningún dato en claro; con la sincronización activa solo viaja el bloque cifrado <code>{ iv, data }</code>.</li>
-        <li><b>Permisos acotados.</b> En <code>chrome://extensions</code> solo verás <code>storage</code>, <code>unlimitedStorage</code>, <code>tabs</code>, <code>alarms</code> y acceso al Hub configurado.</li>
+        <li><b>Permisos acotados.</b> En <code>chrome://extensions</code> verás <code>storage</code>, <code>unlimitedStorage</code>, <code>tabs</code>, <code>alarms</code>, <code>clipboardRead</code> y acceso a <code>https://hub.asyncode.cl</code>; el content script solo se ejecuta en páginas <code>http</code>/<code>https</code> para detectar formularios de acceso y rellenarlos cuando tú lo pides. El portapapeles solo se lee para vaciarlo tras copiar una contraseña; nunca se envía nada.</li>
         <li><b>Código legible y sin código remoto.</b> La extensión se distribuye sin ofuscar y todos sus archivos están dentro del paquete; puedes revisarlos o recalcular el sello por tu cuenta.</li>
         <li><b>Recalcula el sello.</b> Copia la carpeta de la extensión y ejecuta <code>node scripts/build-sello.mjs</code>: el resultado debe coincidir con la huella de esta página y con la publicada. Si alguien modificó un archivo —aunque sea un solo carácter— la huella cambia.</li>
         <li><b>Buenas prácticas.</b> Activa el bloqueo automático y usa «Mantener sesión» solo en un equipo de confianza.</li>
       </ol>
-      <p class="pv-code-hint">Regla del sello, en pocas líneas: <code>SHA-256( para cada archivo: ruta_relativa + 0x00 + tamaño_en_bytes + contenido )</code>, con archivos ordenados por ruta y excluyendo <code>tests/</code>, <code>scripts/</code>, <code>README.md</code> e <code>integrity.json</code>.</p>
+      <p class="pv-code-hint">Regla del sello, en pocas líneas: <code>SHA-256( para cada archivo: ruta_relativa + 0x00 + tamaño_en_bytes + contenido )</code>, con archivos ordenados por ruta y excluyendo <code>tests/</code>, <code>scripts/</code>, <code>store/</code>, <code>README.md</code>, <code>logo.png</code> e <code>integrity.json</code>.</p>
     </section>
 
     <section class="pv-wrap pv-sec" id="limites">
@@ -164,6 +164,17 @@
           <li><b>Ninguna extensión protege datos en un equipo infectado</b> ni en una versión modificada de AsyncVault. Instala siempre la versión oficial y revisa los permisos al actualizar.</li>
         </ul>
       </div>
+    </section>
+
+    <section class="pv-wrap pv-sec" id="contacto">
+      <h2>Responsable y contacto</h2>
+      <p class="pv-sub">Quién está detrás de AsyncVault y cómo contactar.</p>
+      <article class="pv-card pv-contact">
+        <p><b>Titular:</b> Asyncode SpA, domiciliada en Santiago, Región Metropolitana, Chile.</p>
+        <p><b>Contacto:</b> <a href="mailto:contacto@asyncode.cl">contacto@asyncode.cl</a> · Teléfono: +56 9 8319 9553.</p>
+        <p><b>Política de privacidad pública:</b> <a href="https://hub.asyncode.cl/asyncvault/privacidad">hub.asyncode.cl/asyncvault/privacidad</a>.</p>
+        <p><b>Última actualización:</b> 24 de diciembre de 2026.</p>
+      </article>
     </section>
   </main>
 

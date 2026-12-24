@@ -13,7 +13,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Archivos que forman el sello y que se cargan/ejecutan en la extensión.
 // privacy.html mantiene esta misma lista (para recalcularlo en el navegador).
-export const SEAL_EXCLUDED_DIRS = ['tests', 'scripts', 'node_modules', '.git'];
+export const SEAL_EXCLUDED_DIRS = ['tests', 'scripts', 'store', 'node_modules', '.git'];
 // Archivos de la extensión que se cargan/ejecutan. Se excluyen tests, README,
 // integrity.json y scripts (no se cargan en el navegador).
 const SKIP_DIRS = new Set(SEAL_EXCLUDED_DIRS);

@@ -62,6 +62,9 @@ body.privacy {
 .pv-card h3 { font-family: var(--font-display); font-size: 16px; letter-spacing: -.02em; margin: 0 0 6px; }
 .pv-card p { color: var(--muted); font-size: 13.5px; line-height: 1.6; margin: 0; }
 .pv-card p b { color: var(--ink-2); }
+.pv-contact { display: flex; flex-direction: column; gap: 8px; }
+.pv-contact a { color: var(--orange-text); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+.pv-contact a:hover { text-decoration: underline; }
 
 /* sello */
 .pv-seal-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-xl); box-shadow: var(--sh-md); padding: 8px 22px 20px; }

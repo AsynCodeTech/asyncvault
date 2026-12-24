@@ -2,3 +2,6 @@
 tests/shots/
 node_modules/
 .DS_Store
+
+# Artefactos de Chrome Web Store (ZIP generado)
+store/*.zip

@@ -5,7 +5,7 @@
  */
 (() => {
   'use strict';
-  const SKIP_DIRS = new Set(['tests', 'scripts', 'node_modules', '.git']);
+  const SKIP_DIRS = new Set(['tests', 'scripts', 'store', 'node_modules', '.git']);
   const SKIP_FILES = new Set(['integrity.json', 'README.md', 'logo.png', '.DS_Store']);
   const INTEGRITY_URL = 'integrity.json';
   const enc = new TextEncoder();
