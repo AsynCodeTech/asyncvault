@@ -3,8 +3,8 @@
   "schema": 1,
   "version": "1.0.0",
   "fileCount": 38,
-  "sha256": "258b932a0a94f15a9d52ff54dbb217a14353aacee2d9d55a2cc4b8a3576495b7",
-  "generatedAt": "2026-12-24T20:39:52.426Z",
+  "sha256": "d6bd55d86701dd312f8a9393dfd4ac67ccdb305da0e06d426b38d5073ea2d52a",
+  "generatedAt": "2026-12-24T20:42:39.668Z",
   "algo": "SHA-256 sobre cada ruta relativa + NUL + tamaño + contenido, ordenado por ruta",
   "files": {
     "_locales/en/messages.json": "f62cec3f64ed151bbfa32655b819d31e466953a57f0496a45e9dd60f6adb078e",
@@ -43,7 +43,7 @@
     "styles/popup.css": "a28c642afc18e072c995dd206af67fdac66dc21cb856a8a62f1af0ff80a2bfa0",
     "styles/privacy.css": "161a139877ce0f3bdaa33b616889f6dd6f9d51dee1340e73a27a740cf4c77788",
     "styles/shared.css": "a0797d9e71d2838cdf76fea7e4dc4c9a971ac9f5899146e8e7cb8879974298b1",
-    "welcome.html": "0917c031fb0c101fff041d3bc44b568755a23f71990fd762626e8fe7ecc80c64",
-    "welcome.js": "16ce7aa04afa6f4fc6a141b75791586691c21155c16f510a9a8ea86e565b0931"
+    "welcome.html": "cf525f9d04ca6f07db167baaba6a75e58295cd77caa661916cc97df6528c8807",
+    "welcome.js": "a7727a36cfe898c717433ebd0eeeb5a019a3b0eaac00d7826b6ed8b6b2a5dda9"
   }
 }

@@ -24,5 +24,4 @@
   }
 
   document.getElementById('go').addEventListener('click', () => openPanel(''));
-  document.getElementById('close').addEventListener('click', async () => { await seen(); window.close(); });
 })();
