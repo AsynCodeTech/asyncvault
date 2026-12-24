@@ -595,6 +595,7 @@
       <div class="home-menu" role="menu" aria-label="Opciones de AsyncVault">
         <button type="button" role="menuitem" data-act="sync">${AppIcon('cloud', { size: 'action' })} Sincronizar</button>
         <button type="button" role="menuitem" data-act="open-panel">${AppIcon('arrowUpRight', { size: 'action' })} Abrir en pestaña</button>
+        <button type="button" role="menuitem" data-act="cloud-logout">${AppIcon('logOut', { size: 'action' })} Cerrar sesión</button>
         <button type="button" role="menuitem" class="danger" data-act="lock">${AppIcon('lockKeyhole', { size: 'action' })} Bloquear</button>
       </div>` : ''}
       <div class="content">
@@ -2105,6 +2106,15 @@
         await api({ type: 'vp:lock' });
         forceLock();
         break;
+      case 'cloud-logout': {
+        S.vault.menuOpen = false;
+        await api({ type: 'vp:cloud-logout' });
+        S.screen = 'setup';
+        S.setup = { mode: 'choose', step: 1, name: '', email: '', password: '', hint: '', error: '', notice: '', cloud: { name: '', email: '', password: '', master: '', verify: null } };
+        render();
+        toast('Sesión cerrada');
+        break;
+      }
       case 'refresh':
         await refreshVault();
         if (S.screen === 'vault') { showScreen(); toast('Actualizado'); }

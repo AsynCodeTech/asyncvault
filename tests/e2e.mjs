@@ -949,7 +949,7 @@ await step('popup: menú ···, bloqueo, error con sacudida y desbloqueo', asyn
   await pop.locator('.menu-dots').click();
   await pop.waitForSelector('.home-menu');
   const menu = await pop.locator('.home-menu button').allTextContents();
-  assert.deepEqual(menu.map((x) => x.trim()), ['Sincronizar', 'Abrir en pestaña', 'Bloquear']);
+  assert.deepEqual(menu.map((x) => x.trim()), ['Sincronizar', 'Abrir en pestaña', 'Cerrar sesión', 'Bloquear']);
   await shot(pop, '11i-popup-menu');
   await pop.keyboard.press('Escape');
   await sleep(180);

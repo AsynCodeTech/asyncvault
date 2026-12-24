@@ -849,6 +849,7 @@
           <div class="avatar" title="${esc(displayName)}" data-i18n-skip>${esc(initial)}</div>
           <div class="side-user"><strong data-i18n-skip>${esc(displayName)}</strong><span${meta.email ? ' data-i18n-skip' : ''}>${esc(meta.email || 'Cuenta AsyncVault')}</span></div>
           <button class="icon-btn" data-act="lock" title="Bloquear bóveda" aria-label="Bloquear bóveda">${AppIcon('lockKeyhole', { size: 'action' })}</button>
+          <button class="icon-btn" data-act="cloud-logout" title="Cerrar sesión" aria-label="Cerrar sesión">${AppIcon('logOut', { size: 'action' })}</button>
         </div>
       </aside>
       <div class="main">${content}</div>
