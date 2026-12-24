@@ -461,7 +461,7 @@
           <details class="gate-security">
             <summary>${AppIcon('shieldCheck', { size: 'action' })} ¿Quién puede ver mis claves y tarjetas?</summary>
             <div class="gate-security-body">
-              <p><b>Solo tú.</b> Todo se cifra con AES-256-GCM en este dispositivo con tu contraseña maestra. La contraseña maestra no se envía ni se guarda en el servidor, y no hay analítica ni rastreo.</p>
+              <p><b>Solo tú.</b> Todo se cifra con AES-256-GCM en tu dispositivo antes de enviarse a tu cuenta AsyncVault. La contraseña maestra no se guarda ni se envía al servidor, y no hay analítica, anuncios ni rastreadores de terceros.</p>
               <p>AsyncVault guarda la bóveda cifrada a través de la API de tu cuenta. El servidor solo recibe un bloque cifrado ilegible: ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</p>
               <p class="muted">Límites: si olvidas la contraseña maestra no hay recuperación; la pista se guarda sin cifrar; una copia exportada va en claro; y un dispositivo desbloqueado o comprometido puede ver lo que muestra. Más detalles en <b>Seguridad</b> dentro de la bóveda.</p>
             </div>

@@ -3,8 +3,8 @@
   "schema": 1,
   "version": "1.0.0",
   "fileCount": 38,
-  "sha256": "a969158251258078d8af9c8af1520a9731f5cf0b2d043e3240e71561704fb4af",
-  "generatedAt": "2026-12-24T20:15:39.863Z",
+  "sha256": "258b932a0a94f15a9d52ff54dbb217a14353aacee2d9d55a2cc4b8a3576495b7",
+  "generatedAt": "2026-12-24T20:39:52.426Z",
   "algo": "SHA-256 sobre cada ruta relativa + NUL + tamaño + contenido, ordenado por ruta",
   "files": {
     "_locales/en/messages.json": "f62cec3f64ed151bbfa32655b819d31e466953a57f0496a45e9dd60f6adb078e",
@@ -25,13 +25,13 @@
     "lib/cloud.js": "f1fa3dbf6be764c19262e66f76cc667aa21d143745a8cb27c1f9a3523fefb683",
     "lib/code-verify.js": "926ac23763d7c96e24ab6cfc1d32a7b0da222424deecf773b08766e47ffc8564",
     "lib/crypto.js": "84ef6659a29d6f127cd08bc4af660184ac2f61c9ce419c91f33e32463a6a5974",
-    "lib/i18n.js": "aad7957a7b8df3e71e4a7a69116153bd3d88dbaa79cba5e2bef388e18f2ddba3",
+    "lib/i18n.js": "d404fbf3bab74cede524dab2c2b62b9a7b59058375d3f222e9bd3d8d8270d883",
     "lib/icons.js": "9d4ce8f9e107a06a81a0d4c341aed50f8fa18d084f841d85f21db299187793fc",
     "lib/util.js": "ccc468e23ad0666bd15bea3487733905a7d279c74f920872bcb1d06ea12d8160",
     "lib/vault.js": "838997e51c91c04f3052df04594e8d9b9b1c108348cfdcdeb4521e62e67db34b",
     "manifest.json": "c6a26118f875848b7bc1017eb8149ad82554a48c37cfb6fc2cc64bff4a8c03dd",
     "panel.html": "a74bcc5e6bc143725f3258879d88f4544191e1af3c6ad4a5d7f8fc212487a018",
-    "panel.js": "d22c8fde27bc9690490e877023be1375b28fee091445d9ec1763a7a909245394",
+    "panel.js": "311cd127f9f022306544bc99df0024be81f0ac2466e249ee08a1534cf710c92b",
     "popup.html": "21444209a5d54ae6394ebe739cedcd88a0c8aab8c98863e44819a53dd2877804",
     "popup.js": "60d477d0d42bcb09489b466f00de786ccf6880a9f811241a563610094870f8ea",
     "privacy.html": "f9ccb6f0dba22a109d43b1ea6928257ee66d6671de540fdbb5a0feb3b3231421",
@@ -43,7 +43,7 @@
     "styles/popup.css": "a28c642afc18e072c995dd206af67fdac66dc21cb856a8a62f1af0ff80a2bfa0",
     "styles/privacy.css": "161a139877ce0f3bdaa33b616889f6dd6f9d51dee1340e73a27a740cf4c77788",
     "styles/shared.css": "a0797d9e71d2838cdf76fea7e4dc4c9a971ac9f5899146e8e7cb8879974298b1",
-    "welcome.html": "edd4c0df4a51295d93e4225c12303055f922c657ec6ef611eec2c70e722d27b6",
+    "welcome.html": "0917c031fb0c101fff041d3bc44b568755a23f71990fd762626e8fe7ecc80c64",
     "welcome.js": "16ce7aa04afa6f4fc6a141b75791586691c21155c16f510a9a8ea86e565b0931"
   }
 }
