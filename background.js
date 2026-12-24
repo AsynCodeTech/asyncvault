@@ -914,9 +914,19 @@
       return Math.min(AUTOLOCK_MAX_MS, Math.max(1, min) * 60 * 1000);
     }
 
+    async function keepMarkerPresent() {
+      try {
+        const got = await storage.getLocal(KEEP_SESSION_KEY);
+        return !!(got && got[KEEP_SESSION_KEY]);
+      } catch { return false; }
+    }
+
     async function getSettings() {
       const { settings } = await storage.getLocal('settings');
       const next = Object.assign({ autoLockMin: 15, deleteAfterCopySec: 0, keepSignedIn: false }, settings || {});
+      // «Mantener sesión» sobrevive al reinicio mediante el marcador local que
+      // guarda la clave de sesión persistida: si existe, la opción sigue activa.
+      if (await keepMarkerPresent()) next.keepSignedIn = true;
       // Campos retirados que pudieran quedar en instalaciones antiguas.
       delete next.locale;
       delete next.hidePasswords;
@@ -935,6 +945,15 @@
       next.keepSignedIn = !!next.keepSignedIn;
       delete next.locale;
       delete next.hidePasswords;
+      // La API es la fuente de verdad también para los ajustes de la cuenta.
+      if (!cloud) return { ok: false, error: 'La nube no está disponible.' };
+      const acc = await cloud.account();
+      if (!acc || !acc.signedIn) return { ok: false, error: 'Inicia sesión en AsyncVault para guardar los ajustes.' };
+      if (!(await cloud.isConfigured())) return { ok: false, error: 'Configura la URL del servidor de AsyncVault.' };
+      const saved = await cloud.putSettings(next);
+      if (!saved.ok) {
+        return { ok: false, error: saved.error || 'No se pudieron guardar los ajustes en AsyncVault.', offline: !!saved.offline };
+      }
       const keepChanged = !!cur.keepSignedIn !== next.keepSignedIn;
       await storage.setLocal({ settings: next });
       if (keepChanged) {
@@ -952,10 +971,6 @@
             await persistSession(key);
           }
         }
-      }
-      if (cloud && cloud.putSettings) {
-        // Las preferencias no sensibles (auto-bloqueo, portapapeles, URL, mantener sesión) se replican si hay sesión.
-        cloud.account().then(async (acc) => { if (acc && acc.signedIn && await cloud.isConfigured()) cloud.putSettings(next); }).catch(() => {});
       }
       await touchActivity();
       return { ok: true, settings: next };
@@ -1046,6 +1061,14 @@
       if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
       for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
       return true;
+    }
+
+    function cloneContainer(container) {
+      return {
+        items: (container && Array.isArray(container.items) ? container.items : []).map((e) => Object.assign({}, e)),
+        trash: (container && Array.isArray(container.trash) ? container.trash : []).map((e) => Object.assign({}, e)),
+        folders: container && Array.isArray(container.folders) ? container.folders.slice() : [],
+      };
     }
 
     function shadowOfContainer(container) {
@@ -1286,12 +1309,19 @@
      */
     async function saveVault(input) {
       const raw = await getVaultRaw();
-      if (!raw) return null;
+      if (!raw) return { ok: false, error: 'No hay datos de bóveda.' };
       // Formato v2: { version, items, trash, folders }. Se acepta también un
       // array (formato antiguo) para no romper llamadas ni bóvedas existentes.
       const data = normalizeContainer(input);
       const key = mem.key;
-      if (!key) return raw;
+      if (!key) return { ok: false, locked: true, error: 'La bóveda está bloqueada.' };
+      if (!cloud) return { ok: false, error: 'La nube no está disponible.' };
+      const acc = await cloud.account();
+      if (!acc || !acc.signedIn) return { ok: false, error: 'Inicia sesión en AsyncVault para guardar cambios.' };
+      if (!(await cloud.isConfigured())) return { ok: false, error: 'Configura la URL del servidor de AsyncVault.' };
+      const prevRaw = cloneJson(raw);
+      const prevCache = mem.cache;
+      const prevSync = { dirty: sync.dirty, remoteUpdatedAt: sync.remoteUpdatedAt, baseUpdatedAt: sync.baseUpdatedAt };
       const prevData = isV4Data(raw.data) ? raw.data : null;
       const cacheUsable = !!(prevData && mem.cache && mem.cache.id === raw.id && (mem.cache.rev || 0) === (raw.rev || 0));
       const built = await buildV4Data(
@@ -1323,10 +1353,28 @@
         }
       }
       await storage.setLocal({ vault: raw });
-      setCache(raw, data);
-      // Auto-guardado diferido en la nube (agrupa varios cambios seguidos).
-      if (cloud && (changed || raw.dirty)) { sync.dirty = true; schedulePush(); }
-      return raw;
+      setCache(raw, cloneContainer(data));
+      // La API es la fuente de verdad: cada cambio se envía al guardarlo y, si
+      // falla, se revierte el estado en memoria/sesión para no divergir.
+      if (changed || raw.dirty) {
+        sync.dirty = true;
+        const pushed = await pushNow();
+        if (!pushed || !pushed.ok) {
+          await storage.setLocal({ vault: prevRaw });
+          mem.cache = prevCache;
+          sync.dirty = prevSync.dirty;
+          sync.remoteUpdatedAt = prevSync.remoteUpdatedAt;
+          sync.baseUpdatedAt = prevSync.baseUpdatedAt;
+          return { ok: false, error: (pushed && pushed.error) || 'No se pudo guardar en AsyncVault.', offline: !!(pushed && pushed.offline) };
+        }
+        if (pushed.locked) {
+          return { ok: false, locked: true, error: 'La bóveda cambió en otro dispositivo. Vuelve a introducir tu contraseña maestra.' };
+        }
+        if (pushed.pulled) {
+          return { ok: false, error: 'La bóveda se actualizó desde otro dispositivo. Vuelve a intentarlo.' };
+        }
+      }
+      return { ok: true, raw };
     }
 
     /* ---------- sincronización con AsyncVault (la API solo ve texto cifrado) ---------- */
@@ -1377,6 +1425,17 @@
       const raw = await getVaultRaw();
       const meta = await getMeta();
       if (!raw || !meta) return { ok: false, error: 'No hay bóveda que sincronizar.' };
+      // El servidor es la fuente de verdad: si el servidor aún no tiene bóveda
+      // (o tiene otra), no hay PATCH posible; primero baja/subirá completa.
+      const serverState = await fetchRemoteState();
+      if (serverState.noAuth) return { ok: false, error: 'Inicia sesión en AsyncVault para sincronizar.' };
+      if (!serverState.ok) {
+        // Sin conexión para comprobar la versión: solo un PATCH con base conocida
+        // puede intentarse sin GET previo.
+        const canTryDirect = !force && !raw.pendingFull && !!(raw.pending && (raw.pending.patches.length || raw.pending.removes.length))
+          && isV4Data(raw.data) && !!(sync.baseUpdatedAt || raw.remoteUpdatedAtIso || isoFromMs(raw.remoteUpdatedAt));
+        if (!canTryDirect) return { ok: false, error: serverState.error || 'No se pudo consultar la nube.', offline: !!serverState.offline };
+      }
 
       const hasPending = !!(raw.pending && (raw.pending.patches.length || raw.pending.removes.length));
       const knownBase = sync.baseUpdatedAt || raw.remoteUpdatedAtIso || isoFromMs(raw.remoteUpdatedAt);
@@ -1385,34 +1444,41 @@
       const canPatchDirect = !force && !raw.pendingFull && hasPending && isV4Data(raw.data) && !!knownBase;
       let remote = null;
 
-      if (!force && !canPatchDirect) {
-        const state = await fetchRemoteState();
-        if (state.ok) {
-          remote = state;
-          if (remote.exists) {
-            const remoteMs = b64TimestampMs(remote.updatedAt);
-            const localBase = Number(raw.remoteUpdatedAt) || 0;
-            const remoteChanged = localBase ? remoteMs > localBase : true;
-            if (!raw.dirty) {
-              if (remoteChanged) {
-                const pulled = await pullFromCloud();
-                if (pulled.ok && pulled.changed) return { ok: true, pulled: true, locked: !!pulled.locked, updatedAt: sync.remoteUpdatedAt };
-                if (!pulled.ok) return { ok: false, error: pulled.error, offline: pulled.offline };
-                if (pulled.pushPending) sync.baseUpdatedAt = remote.updatedAt || null;
-              }
-            } else if (remoteChanged) {
-              // Hay cambios locales y la remota cambió: gana la copia local
-              // (last-write-wins) y se sube completa, como antes.
-              raw.pendingFull = true;
-              sync.baseUpdatedAt = remote.updatedAt || null;
-              raw.remoteUpdatedAtIso = remote.updatedAt || null;
-            }
-          }
-        } else if (state.noAuth) {
-          return { ok: false, error: 'Inicia sesión en AsyncVault para sincronizar.' };
-        }
+      // Si ya se subió esta revisión (o se acaba de subir y quedó dirty por
+      // un guardado en vuelo), no hay nada nuevo que enviar, salvo que cambie
+      // un metadato como la pista o el nombre.
+      const serverMeta = serverState.ok ? serverState.vault : null;
+      const metaChanged = !!serverMeta && (
+        String(serverMeta.hint || '') !== String(meta.hint || '') ||
+        String(serverMeta.name || '') !== String(meta.name || '')
+      );
+      if (!force && !raw.dirty && !hasPending && !raw.pendingFull && !metaChanged) {
+        return { ok: true, updatedAt: sync.remoteUpdatedAt || null };
       }
 
+      // Si el servidor no tiene bóveda, no hay PATCH posible: se sube completa.
+      const serverVault = serverState.ok ? serverState.vault : null;
+      if (serverVault) {
+        const remoteMs = b64TimestampMs(serverVault.updated_at);
+        const localBase = Number(raw.remoteUpdatedAt) || 0;
+        const remoteChanged = localBase ? remoteMs > localBase : true;
+        if (remoteChanged) {
+          if (!raw.dirty) {
+            const pulled = await pullFromCloud();
+            if (pulled.ok && pulled.changed) return { ok: true, pulled: true, locked: !!pulled.locked, updatedAt: sync.remoteUpdatedAt };
+            if (!pulled.ok) return { ok: false, error: pulled.error, offline: pulled.offline };
+            if (pulled.pushPending) sync.baseUpdatedAt = serverVault.updated_at || null;
+          } else {
+            // Hay cambios locales y la remota cambió: gana la copia local
+            // (last-write-wins) y se sube completa, como antes.
+            raw.pendingFull = true;
+            sync.baseUpdatedAt = serverVault.updated_at || null;
+            raw.remoteUpdatedAtIso = serverVault.updated_at || null;
+          }
+        }
+      } else {
+        raw.pendingFull = true;
+      }
       const basePayload = {
         id: raw.id, kdf: raw.kdf || 'PBKDF2-SHA256', iterations: raw.iterations || VPCrypto.ITERATIONS,
         salt: raw.salt || meta.salt, verifier: meta.verifier, hint: meta.hint || '', name: meta.name || '',
@@ -1568,6 +1634,35 @@
       return { ok: true, updatedAt: sync.remoteUpdatedAt };
     }
 
+    async function applyRemoteSettings(remoteSettings) {
+      if (!remoteSettings || typeof remoteSettings !== 'object' || !Object.keys(remoteSettings).length) return;
+      const next = Object.assign({ autoLockMin: 15, deleteAfterCopySec: 0, keepSignedIn: false }, remoteSettings);
+      next.autoLockMin = Math.min(15, Math.max(1, Math.round(Number(next.autoLockMin) || 15)));
+      next.deleteAfterCopySec = Math.max(0, Math.min(120, Math.round(Number(next.deleteAfterCopySec) || 0)));
+      // Si la API trae una preferencia explícita manda (también al desactivarla
+      // en otro dispositivo); si no la trae, el marcador local de este equipo
+      // indica que «Mantener sesión» estaba activo.
+      const explicitKeep = Object.prototype.hasOwnProperty.call(remoteSettings, 'keepSignedIn');
+      if (explicitKeep) next.keepSignedIn = !!remoteSettings.keepSignedIn;
+      else next.keepSignedIn = !!next.keepSignedIn || await keepMarkerPresent();
+      delete next.locale;
+      delete next.hidePasswords;
+      await storage.setLocal({ settings: next });
+      if (explicitKeep) {
+        // Si la API desactiva «Mantener sesión» (o lo cambia) desde otro equipo,
+        // la clave persistida de este equipo debe dejar de existir.
+        if (next.keepSignedIn) {
+          if (mem.key) { mem.lastActivity = now(); await persistSession(mem.key); }
+        } else if (await keepMarkerPresent()) {
+          await storage.removeLocal(KEEP_SESSION_KEY);
+          if (mem.key) {
+            mem.lastActivity = now();
+            await persistSession(mem.key);
+          }
+        }
+      }
+    }
+
     /** Descarga la bóveda del servidor si es más nueva (o si no hay local). Devuelve si cambió. */
     async function pullFromCloud() {
       if (!cloud) return { ok: false, changed: false };
@@ -1576,17 +1671,23 @@
       const r = await cloud.getVault();
       if (!r.ok) { sync.error = r.error || 'No se pudo consultar la nube.'; return { ok: false, changed: false, error: sync.error, offline: !!r.offline, status: r.status }; }
       sync.error = '';
-      // Preferencias remotas si no hay locales todavía.
-      if (r.settings && Object.keys(r.settings).length) {
-        const { settings } = await storage.getLocal('settings');
-        if (!settings) await storage.setLocal({ settings: Object.assign({ autoLockMin: 15, deleteAfterCopySec: 0, keepSignedIn: false }, r.settings) });
-      }
+      // Las preferencias también viven en la API: al traer la bóveda aplicamos
+      // las remotas sobre la sesión (el marcador local de «Mantener sesión» manda).
+      await applyRemoteSettings(r.settings);
       const remote = r.vault;
       sync.remoteUpdatedAt = remote ? remote.updated_at || null : null;
       sync.baseUpdatedAt = sync.remoteUpdatedAt;
       if (!remote) {
-        // El servidor no tiene bóveda: si hay una local (y no se acaba de borrar), hay que subirla.
-        return { ok: true, changed: false, remoteUpdatedAt: null };
+        // La API es la fuente de verdad: si el servidor no tiene bóveda, no
+        // debe quedar una copia de sesión de una bóveda ya borrada o de otra cuenta.
+        const hadLocal = !!(await getVaultRaw()) || !!(await getMeta());
+        await hardLock('remoto-borrado');
+        mem.meta = null;
+        sync.dirty = false;
+        sync.remoteUpdatedAt = null;
+        sync.baseUpdatedAt = null;
+        await storage.removeLocal(['meta', 'vault']);
+        return { ok: true, changed: hadLocal, deleted: hadLocal, locked: false, remoteUpdatedAt: null };
       }
       const remoteMs = remote.updated_at ? (Date.parse(remote.updated_at) || Number(remote.updated_at) || 0) : (Number(remote.updated_at) || 0);
       const local = await getVaultRaw();
@@ -1663,6 +1764,7 @@
       if (!acc.signedIn) return { ok: false, error: 'Inicia sesión en AsyncVault para sincronizar.' };
       const r = await cloud.getVault();
       if (!r.ok) return { ok: false, error: r.error || 'No se pudo consultar la nube.', offline: !!r.offline };
+      await applyRemoteSettings(r.settings);
       const remote = r.vault;
       const local = await getVaultRaw();
       if (remote) {
@@ -1680,12 +1782,13 @@
         const pulled = await pullFromCloud();
         return pulled.ok ? { ok: true, pulled: true, changed: pulled.changed, locked: !!pulled.locked } : pulled;
       }
-      if (local && (await getMeta())) {
-        sync.dirty = true;
-        sync.baseUpdatedAt = null;
-        const pushed = await pushNow({ force: true });
-        return pushed.ok ? { ok: true, pushed: true, updatedAt: pushed.updatedAt } : pushed;
-      }
+      // Cuenta sin bóveda en el servidor: no resucitamos copias de sesión viejas.
+      await hardLock('remoto-borrado');
+      mem.meta = null;
+      sync.dirty = false;
+      sync.remoteUpdatedAt = null;
+      sync.baseUpdatedAt = null;
+      await storage.removeLocal(['meta', 'vault']);
       return { ok: true, empty: true };
     }
 
@@ -1699,11 +1802,16 @@
       const raw = await getVaultRaw();
       if (!raw) return { ok: false, error: 'No hay datos de bóveda.' };
       if (mem.cache && mem.cache.id === raw.id && (mem.cache.rev || 0) === (raw.rev || 0)) {
-        const container = mem.cache.container;
+        // Trabajamos sobre una copia: si el guardado en la API falla, la caché
+        // original queda intacta para hacer rollback.
+        const container = cloneContainer(mem.cache.container);
         // Purga automática: cualquier elemento con más de 30 días en la papelera
         // desaparece en cuanto se accede a la bóveda.
         const purged = purgeExpiredFrom(container, now());
-        if (purged) await saveVault(container);
+        if (purged) {
+          const saved = await saveVault(container);
+          if (!saved.ok) return saved;
+        }
         return { ok: true, items: container.items, trash: container.trash, folders: container.folders, purged };
       }
       try {
@@ -1713,8 +1821,12 @@
           const purged = purgeExpiredFrom(container, now());
           // Si se purgó algo, guardar antes de cachear para que se generen los
           // removes del JSONB remoto; si no, basta con cachear lo descifrado.
-          if (purged) await saveVault(container);
-          else setCache(raw, container);
+          if (purged) {
+            const saved = await saveVault(container);
+            if (!saved.ok) return saved;
+          } else {
+            setCache(raw, cloneContainer(container));
+          }
           return { ok: true, items: container.items, trash: container.trash, folders: container.folders, purged };
         }
         if (isV3Data(raw.data) || raw.blob) {
@@ -1728,6 +1840,9 @@
             container = normalizeContainer(decrypted);
           }
           const purged = purgeExpiredFrom(container, now());
+          const prevRaw = cloneJson(raw);
+          const prevCache = mem.cache;
+          const prevSync = { dirty: sync.dirty, remoteUpdatedAt: sync.remoteUpdatedAt, baseUpdatedAt: sync.baseUpdatedAt };
           const built = await buildV4Data(container, null, null, key, raw.id);
           raw.data = built.data;
           delete raw.blob;
@@ -1738,8 +1853,22 @@
           raw.pending = null;
           raw.pendingFull = true; // migración: subir la bóveda v4 completa
           await storage.setLocal({ vault: raw });
-          setCache(raw, container);
-          if (cloud) { sync.dirty = true; schedulePush(); }
+          setCache(raw, cloneContainer(container));
+          if (cloud) {
+            sync.dirty = true;
+            const pushed = await pushNow();
+            if (!pushed || !pushed.ok) {
+              await storage.setLocal({ vault: prevRaw });
+              mem.cache = prevCache;
+              sync.dirty = prevSync.dirty;
+              sync.remoteUpdatedAt = prevSync.remoteUpdatedAt;
+              sync.baseUpdatedAt = prevSync.baseUpdatedAt;
+              return { ok: false, error: (pushed && pushed.error) || 'No se pudo migrar la bóveda en AsyncVault.', offline: !!(pushed && pushed.offline) };
+            }
+            if (pushed.locked || pushed.pulled) {
+              return { ok: false, locked: !!pushed.locked, error: 'La bóveda cambió en AsyncVault mientras se migraba. Vuelve a introducir tu contraseña maestra.' };
+            }
+          }
           return { ok: true, items: container.items, trash: container.trash, folders: container.folders, purged };
         }
         return { ok: false, error: 'No hay datos de bóveda.' };
@@ -1828,7 +1957,21 @@
     }
 
     async function lock(reason) {
-      await hardLock(reason || 'manual');
+      const why = reason || 'manual';
+      await hardLock(why);
+      if (why === 'logout') {
+        // Cerrar sesión descarta también los metadatos en memoria, la sesión y
+        // el estado de sincronización: la próxima sesión parte de la API.
+        mem.meta = null;
+        mem.failCount = 0;
+        mem.cooldownUntil = 0;
+        sync.dirty = false;
+        sync.remoteUpdatedAt = null;
+        sync.baseUpdatedAt = null;
+        sync.lastSync = 0;
+        sync.error = '';
+        await storage.removeLocal(['meta', 'vault']);
+      }
       return { ok: true, locked: true };
     }
 
@@ -1858,6 +2001,12 @@
       if (await getMeta()) return { ok: false, error: 'La bóveda ya está configurada.' };
       const pw = String(passphrase || '');
       if (pw.length < 10) return { ok: false, error: 'La contraseña maestra debe tener al menos 10 caracteres.' };
+      // Sin cuenta de AsyncVault no se crea bóveda: la fuente de verdad es la API.
+      if (cloud) {
+        const acc = await cloud.account();
+        if (!acc || !acc.signedIn) return { ok: false, error: 'Inicia sesión en AsyncVault para crear tu bóveda.' };
+        if (!(await cloud.isConfigured())) return { ok: false, error: 'Configura la URL del servidor de AsyncVault.' };
+      }
       const salt = VPCrypto.hex(VPCrypto.randomBytes(16));
       const key = await VPCrypto.deriveKey(pw, salt);
       const meta = {
@@ -1880,10 +2029,15 @@
       await persistSession(key);
       let cloudRes;
       if (cloud) {
-        const acc = await cloud.account();
-        if (acc.signedIn && await cloud.isConfigured()) {
-          sync.dirty = true;
-          cloudRes = await pushNow();
+        sync.dirty = true;
+        cloudRes = await pushNow({ force: true });
+        if (!cloudRes || !cloudRes.ok) {
+          // No dejamos una bóveda huérfana en memoria si la API no la guardó.
+          await hardLock('setup');
+          mem.meta = null;
+          mem.cache = null;
+          await storage.removeLocal(['meta', 'vault']);
+          return { ok: false, error: (cloudRes && cloudRes.error) || 'No se pudo guardar la bóveda en AsyncVault.' };
         }
       }
       return { ok: true, meta: { name: meta.name, email: meta.email }, cloud: cloudRes ? { synced: !!cloudRes.ok, pulled: !!cloudRes.pulled, error: cloudRes.error || '' } : undefined };
@@ -2358,7 +2512,8 @@
         const err = entryError(merged, type);
         if (err) return { ok: false, error: err };
         items[idx] = merged;
-        await saveVault(v);
+        const saved = await saveVault(v);
+        if (!saved.ok) return saved;
         return { ok: true, entry: fullOf(merged), created: false };
       }
       const type = normalizeType(p.type || 'password');
@@ -2375,7 +2530,8 @@
         const dup = items.find((e) => normalizeType(e.type) === 'password' && e.host === host && e.username === user && e.password === String(p.password || ''));
         if (dup) {
           dup.updatedAt = t;
-          await saveVault(v);
+          const saved = await saveVault(v);
+          if (!saved.ok) return saved;
           return { ok: true, entry: fullOf(dup), created: false, duplicate: true };
         }
       }
@@ -2388,12 +2544,14 @@
             id: prev.id, type, createdAt: prev.createdAt, updatedAt: t,
             lastUsedAt: prev.lastUsedAt, useCount: prev.useCount, copyCount: prev.copyCount, deletedAt: 0,
           }));
-          await saveVault(v);
+          const saved = await saveVault(v);
+          if (!saved.ok) return saved;
           return { ok: true, entry: fullOf(items[ri]), created: false, updated: true };
         }
       }
       items.push(entry);
-      await saveVault(v);
+      const saved = await saveVault(v);
+      if (!saved.ok) return saved;
       return { ok: true, entry: fullOf(entry), created: true };
     }
 
@@ -2408,7 +2566,8 @@
       e.deletedAt = t;
       e.updatedAt = t;
       v.trash.push(e);
-      await saveVault(v);
+      const saved = await saveVault(v);
+      if (!saved.ok) return saved;
       return { ok: true, trashed: true, id: e.id, purgeAt: t + TRASH_RETENTION_MS, retentionDays: TRASH_RETENTION_DAYS };
     }
 
@@ -2433,7 +2592,8 @@
       e.deletedAt = 0;
       e.updatedAt = now();
       v.items.push(e);
-      await saveVault(v);
+      const saved = await saveVault(v);
+      if (!saved.ok) return saved;
       return { ok: true, entry: fullOf(e) };
     }
 
@@ -2443,7 +2603,8 @@
       const idx = v.trash.findIndex((e) => e.id === id);
       if (idx < 0) return { ok: false, error: 'Ese elemento ya no está en la papelera.' };
       v.trash.splice(idx, 1);
-      await saveVault(v);
+      const saved = await saveVault(v);
+      if (!saved.ok) return saved;
       return { ok: true };
     }
 
@@ -2453,7 +2614,8 @@
       const removed = v.trash.length;
       if (!removed) return { ok: true, removed: 0 };
       v.trash = [];
-      await saveVault(v);
+      const saved = await saveVault(v);
+      if (!saved.ok) return saved;
       return { ok: true, removed };
     }
 
@@ -2482,7 +2644,8 @@
       if (exists) return { ok: false, error: 'Ya existe una carpeta con ese nombre.' };
       v.folders.push(n);
       v.folders = normalizeFolderList(v.folders);
-      await saveVault(v);
+      const saved = await saveVault(v);
+      if (!saved.ok) return saved;
       return { ok: true, name: n, folders: v.folders };
     }
 
@@ -2504,7 +2667,8 @@
       v.items.forEach(apply);
       v.trash.forEach(apply);
       v.folders = normalizeFolderList(folders.map((f) => (f === oldName ? newN : f)));
-      await saveVault(v);
+      const saved = await saveVault(v);
+      if (!saved.ok) return saved;
       return { ok: true, name: newN, renamed, folders: v.folders };
     }
 
@@ -2522,7 +2686,8 @@
       v.items.forEach(clear);
       v.trash.forEach(clear);
       v.folders = folders.filter((f) => f !== target);
-      await saveVault(v);
+      const saved = await saveVault(v);
+      if (!saved.ok) return saved;
       return { ok: true, moved };
     }
 
@@ -2535,7 +2700,8 @@
       if (patch.favorite !== undefined) e.favorite = !!patch.favorite;
       if (patch.folder !== undefined) e.folder = normalizeFolderName(patch.folder);
       e.updatedAt = now();
-      await saveVault(v);
+      const saved = await saveVault(v);
+      if (!saved.ok) return saved;
       return { ok: true, entry: fullOf(e, { omitFile: true }) };
     }
 
@@ -2547,7 +2713,8 @@
       e.lastUsedAt = now();
       if (kind === 'copy') e.copyCount = (e.copyCount || 0) + 1;
       else e.useCount = (e.useCount || 0) + 1;
-      await saveVault(v);
+      const saved = await saveVault(v);
+      if (!saved.ok) return saved;
       return { ok: true };
     }
 
@@ -2621,11 +2788,23 @@
         raw.pendingFull = true;
       }
       await storage.setLocal({ meta, vault: raw });
-      setCache(raw, container);
+      setCache(raw, cloneContainer(container));
       mem.meta = meta; mem.key = key; mem.lastActivity = t; mem.failCount = 0; mem.cooldownUntil = 0;
       await persistSession(key);
       sync.dirty = !!raw.dirty; sync.remoteUpdatedAt = remoteIso || remoteUpdatedAt || null; sync.baseUpdatedAt = sync.remoteUpdatedAt; sync.error = '';
-      if (raw.dirty && cloud) schedulePush();
+      if (raw.dirty && cloud) {
+        const pushed = await pushNow();
+        if (!pushed || !pushed.ok) {
+          await hardLock('importacion');
+          mem.meta = null;
+          mem.cache = null;
+          await storage.removeLocal(['meta', 'vault']);
+          return { ok: false, error: (pushed && pushed.error) || 'No se pudo guardar la migración en AsyncVault.', offline: !!(pushed && pushed.offline) };
+        }
+        if (pushed.locked || pushed.pulled) {
+          return { ok: false, locked: !!pushed.locked, error: 'La bóveda cambió en AsyncVault mientras se abría. Vuelve a introducir tu contraseña maestra.' };
+        }
+      }
       return { ok: true, meta: { name: meta.name, email: meta.email } };
     }
 
@@ -2708,7 +2887,8 @@
         added++;
       }
       work.folders = foldersFor(work.items, work.folders);
-      await saveVault(work);
+      const saved = await saveVault(work);
+      if (!saved.ok) return saved;
       return { ok: true, added, skipped, total: work.items.length };
     }
 
@@ -2728,7 +2908,10 @@
         items.push(cleanEntry({ title: VP.baseName(host) || host, url: raw.url || `https://${host}`, host, username: user, password: raw.password, folder: 'Importadas' }));
         added++;
       }
-      if (added) await saveVault(items);
+      if (added) {
+        const saved = await saveVault(items);
+        if (!saved.ok) return saved;
+      }
       return { ok: true, added, skipped };
     }
 
@@ -2745,20 +2928,23 @@
     }
 
     async function clearVault() {
+      // La API es la fuente de verdad: primero borramos en el servidor y solo
+      // si confirma, limpiamos la sesión local.
+      if (!cloud) return { ok: false, error: 'La nube no está disponible.' };
+      const acc = await cloud.account();
+      if (!acc || !acc.signedIn) return { ok: false, error: 'Inicia sesión en AsyncVault para borrar la bóveda.' };
+      if (!(await cloud.isConfigured())) return { ok: false, error: 'Configura la URL del servidor de AsyncVault.' };
+      const r = await cloud.deleteVault();
+      if (!r.ok) {
+        // 404 = la bóveda ya no existe en el servidor; seguimos limpiando.
+        if (r.status !== 404) return { ok: false, error: r.error || 'No se pudo borrar la bóveda en AsyncVault.', offline: !!r.offline };
+      }
       await hardLock('borrado');
       mem.meta = null;
       mem.failCount = 0; mem.cooldownUntil = 0;
       sync.dirty = false; sync.remoteUpdatedAt = null; sync.baseUpdatedAt = null;
       await storage.removeLocal(['meta', 'vault']);
-      let cloudRes;
-      if (cloud) {
-        const acc = await cloud.account();
-        if (acc.signedIn && await cloud.isConfigured()) {
-          const r = await cloud.deleteVault();
-          cloudRes = { synced: !!r.ok, error: r.ok ? '' : (r.error || '') };
-        }
-      }
-      return { ok: true, cloud: cloudRes };
+      return { ok: true, cloud: { synced: true, error: '' } };
     }
 
     async function recoveryHint() {
@@ -2771,11 +2957,38 @@
     async function saveHint({ hint } = {}) {
       const key = await ensureKey();
       if (!key) return { ok: false, locked: true, error: 'La bóveda está bloqueada.' };
-      const meta = await getMeta();
-      meta.hint = String(hint || '').trim().slice(0, 80);
-      await storage.setLocal({ meta });
+      if (!cloud) return { ok: false, error: 'La nube no está disponible.' };
+      const acc = await cloud.account();
+      if (!acc || !acc.signedIn) return { ok: false, error: 'Inicia sesión en AsyncVault para guardar la pista.' };
+      if (!(await cloud.isConfigured())) return { ok: false, error: 'Configura la URL del servidor de AsyncVault.' };
+      const prev = await getMeta();
+      const prevMeta = prev ? cloneJson(prev) : null;
+      const prevSync = { dirty: sync.dirty, remoteUpdatedAt: sync.remoteUpdatedAt, baseUpdatedAt: sync.baseUpdatedAt };
+      const prevRaw = await getVaultRaw();
+      const newHint = String(hint || '').trim().slice(0, 80);
+      // La pista viaja como metadato del PATCH/PUT (basePayload.hint), sin tocar
+      // la bóveda cifrada ni marcarla como modificada.
+      mem.meta = Object.assign({}, prev, { hint: newHint });
+      const pushed = await pushNow();
+      if (!pushed || !pushed.ok) {
+        mem.meta = prevMeta;
+        await storage.setLocal({ meta: prevMeta });
+        sync.dirty = prevSync.dirty;
+        sync.remoteUpdatedAt = prevSync.remoteUpdatedAt;
+        sync.baseUpdatedAt = prevSync.baseUpdatedAt;
+        return { ok: false, error: (pushed && pushed.error) || 'No se pudo guardar la pista en AsyncVault.', offline: !!(pushed && pushed.offline) };
+      }
+      if (pushed.locked || pushed.pulled) {
+        mem.meta = prevMeta;
+        await storage.setLocal({ meta: prevMeta });
+        sync.dirty = prevSync.dirty;
+        sync.remoteUpdatedAt = prevSync.remoteUpdatedAt;
+        sync.baseUpdatedAt = prevSync.baseUpdatedAt;
+        return { ok: false, locked: !!pushed.locked, error: 'La bóveda cambió en AsyncVault. Vuelve a intentarlo.' };
+      }
+      const meta = Object.assign({}, prev, { hint: newHint });
       mem.meta = meta;
-      if (cloud) { sync.dirty = true; schedulePush(); }
+      await storage.setLocal({ meta });
       return { ok: true, hint: meta.hint };
     }
 
@@ -3006,6 +3219,8 @@
         try { await rawClient.logout(token); } catch { /* sin red igual cerramos local */ }
       }
       await writeSession(null);
+      // Sin sesión de cuenta no debe quedar la clave persistida de «Mantener sesión».
+      try { await storage.removeLocal(['vpKeepSession']); } catch { /* opcional */ }
       return { ok: true };
     }
     async function account() {
@@ -3084,10 +3299,81 @@ const VP = globalThis.VP;
 const VPCrypto = globalThis.VPCrypto;
 const DEFAULT_CLOUD_URL = (typeof __VP_DEFAULT_CLOUD_URL__ !== 'undefined' && __VP_DEFAULT_CLOUD_URL__) || 'https://hub.asyncode.cl';
 
+/* La bóveda y sus metadatos viven SOLO en chrome.storage.session (memoria del
+ * navegador, nunca en disco). Se traen de la API al iniciar sesión y cada
+ * cambio se envía a la API; al cerrar sesión se borran. En disco solo queda el
+ * token de la cuenta mientras hay sesión iniciada (y la sesión persistida si
+ * el usuario activa «Mantener sesión»). */
+const SESSION_STATE_KEYS = new Set(['meta', 'vault', 'settings', 'lang', 'welcomeSeen']);
+const LEGACY_LOCAL_KEYS = ['vault', 'meta', 'settings', 'lang', 'welcomeSeen'];
+/** Permite que los content scripts lean `lang` de chrome.storage.session. */
+function allowSessionForContentScripts() {
+  try {
+    const p = chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' });
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch { /* storage.session no disponible */ }
+}
+/**
+ * Migra (a la sesión) los ajustes/idioma antiguos y borra cualquier resto de
+ * bóveda o metadatos que versiones previas guardaban en disco. En disco solo
+ * quedan la sesión de cuenta (`vpCloud`) y la clave persistida opcional.
+ */
+async function purgeLegacyLocalState({ migrate = true } = {}) {
+  try {
+    const local = await chrome.storage.local.get(LEGACY_LOCAL_KEYS);
+    if (migrate) {
+      const session = await chrome.storage.session.get(LEGACY_LOCAL_KEYS);
+      const move = {};
+      for (const k of ['settings', 'lang', 'welcomeSeen']) {
+        if (local[k] !== undefined && session[k] === undefined) move[k] = local[k];
+      }
+      if (Object.keys(move).length) await chrome.storage.session.set(move);
+    }
+    const present = LEGACY_LOCAL_KEYS.filter((k) => local[k] !== undefined);
+    if (present.length) await chrome.storage.local.remove(present);
+  } catch { /* opcional */ }
+}
+allowSessionForContentScripts();
+const keyList = (keys) => {
+  if (keys == null) return null;
+  if (typeof keys === 'string') return [keys];
+  if (Array.isArray(keys)) return keys.slice();
+  return Object.keys(keys);
+};
 const localStore = {
-  getLocal: async (keys) => chrome.storage.local.get(keys),
-  setLocal: async (values) => chrome.storage.local.set(values),
-  removeLocal: async (keys) => chrome.storage.local.remove(keys),
+  getLocal: async (keys) => {
+    const names = keyList(keys);
+    if (!names) {
+      const [local, session] = await Promise.all([chrome.storage.local.get(null), chrome.storage.session.get(null)]);
+      const out = {};
+      for (const [k, v] of Object.entries(local)) if (!SESSION_STATE_KEYS.has(k)) out[k] = v;
+      for (const k of Object.keys(session)) if (SESSION_STATE_KEYS.has(k)) out[k] = session[k];
+      return out;
+    }
+    const localKeys = names.filter((k) => !SESSION_STATE_KEYS.has(k));
+    const sessionKeys = names.filter((k) => SESSION_STATE_KEYS.has(k));
+    const [local, session] = await Promise.all([
+      localKeys.length ? chrome.storage.local.get(localKeys) : Promise.resolve({}),
+      sessionKeys.length ? chrome.storage.session.get(sessionKeys) : Promise.resolve({}),
+    ]);
+    return Object.assign({}, local, session);
+  },
+  setLocal: async (values) => {
+    const localValues = {}, sessionValues = {};
+    for (const [k, v] of Object.entries(values || {})) {
+      if (SESSION_STATE_KEYS.has(k)) sessionValues[k] = v;
+      else localValues[k] = v;
+    }
+    if (Object.keys(localValues).length) await chrome.storage.local.set(localValues);
+    if (Object.keys(sessionValues).length) await chrome.storage.session.set(sessionValues);
+  },
+  removeLocal: async (keys) => {
+    const names = keyList(keys) || [];
+    const localKeys = names.filter((k) => !SESSION_STATE_KEYS.has(k));
+    const sessionKeys = names.filter((k) => SESSION_STATE_KEYS.has(k));
+    if (localKeys.length) await chrome.storage.local.remove(localKeys);
+    if (sessionKeys.length) await chrome.storage.session.remove(sessionKeys);
+  },
   getSession: async () => { try { return (await chrome.storage.session.get('vpSession')).vpSession || null; } catch { return null; } },
   setSession: async (data) => { try { await chrome.storage.session.set({ vpSession: data }); } catch { /* storage.session no disponible */ } },
   clearSession: async () => { try { await chrome.storage.session.remove('vpSession'); } catch { /* opcional */ } },
@@ -3381,6 +3667,13 @@ const handlers = {
   },
   'vp:cloud-logout': async () => {
     const r = await cloud.logout();
+    // Cerrar sesión borra la clave, la bóveda en memoria y cualquier resto local.
+    try { await actions.lock('logout'); } catch { /* opcional */ }
+    try { await chrome.storage.session.clear(); } catch { /* opcional */ }
+    try { await chrome.storage.local.remove(LEGACY_LOCAL_KEYS.concat(['vpKeepSession'])); } catch { /* opcional */ }
+    pendingFallback.clear();
+    notifyTabs({ type: 'vp:lock-ui' });
+    broadcast({ type: 'vp:locked', reason: 'logout' });
     broadcast({ type: 'vp:cloud' });
     return r;
   },
@@ -3432,11 +3725,17 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 });
 
 chrome.runtime.onStartup.addListener(async () => {
-  // Si «Mantener sesión» está activo, `status` recupera la clave persistida en
-  // este dispositivo y la bóveda sigue desbloqueada tras reiniciar el navegador.
-  // Si no, al arrancar no hay sesión: `lock` limpia restos. Nunca debe borrar
-  // la bóveda durante el alta inicial (si el SW se reinicia antes de crear la
-  // sesión, no hay meta que bloquear).
+  allowSessionForContentScripts();
+  // En disco solo deben quedar la sesión de cuenta y la clave persistida opcional.
+  await purgeLegacyLocalState();
+  try {
+    const acc = await cloud.account();
+    if (acc && acc.signedIn && await cloud.isConfigured()) {
+      // La API es la fuente de verdad: traemos bóveda, metadatos y ajustes antes
+      // de intentar restaurar una sesión persistida («Mantener sesión»).
+      await actions.pullFromCloud().catch(() => {});
+    }
+  } catch { /* sin red o sin sesión */ }
   const st = await actions.status().catch(() => null);
   if (!st || !st.configured) return;
   if (st.keepSignedIn && st.unlocked) return;
@@ -3446,14 +3745,11 @@ chrome.runtime.onStartup.addListener(async () => {
 });
 
 chrome.runtime.onInstalled.addListener(async (details) => {
+  allowSessionForContentScripts();
+  await purgeLegacyLocalState();
   if (details.reason !== 'install') return;
   try {
-    const { welcomeSeen } = await chrome.storage.local.get('welcomeSeen');
+    const { welcomeSeen } = await chrome.storage.session.get('welcomeSeen');
     if (!welcomeSeen) await chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') });
   } catch { /* opcional */ }
 });
-
-// Al arrancar el navegador, si hay sesión de cuenta, traemos cambios de la nube
-// (si hay red). Esto actualiza el almacén local cifrado; si la bóveda remota
-// cambió, requiere volver a introducir la maestra.
-chrome.runtime.onStartup.addListener(() => { actions.pullFromCloud().catch(() => {}); });

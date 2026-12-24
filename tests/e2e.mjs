@@ -3,14 +3,35 @@
 // Variables: PW_PATH (ruta a playwright), CHROME (binario de Chromium), HEADLESS=0 para verlo.
 import { createRequire } from 'node:module';
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, cp, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const ext = path.resolve(here, '..');
+const extSrc = path.resolve(here, '..');
+// Copia temporal de la extensión: el manifiesto de producción solo pide
+// https://hub.asyncode.cl/*; para la prueba E2E añadimos permiso al mock local.
+const extRoot = await mkdtemp(path.join(os.tmpdir(), 'vp-e2e-ext-'));
+const ext = path.join(extRoot, 'ext');
+await cp(extSrc, ext, {
+  recursive: true,
+  filter: (src) => {
+    const rel = path.relative(extSrc, src);
+    if (!rel) return true;
+    const top = rel.split(path.sep)[0];
+    return !['.git', 'tests', 'store', 'logo.png', 'README.md'].includes(top) && !rel.endsWith('.zip');
+  },
+});
+{
+  const mf = JSON.parse(await readFile(path.join(ext, 'manifest.json'), 'utf8'));
+  mf.host_permissions = [...new Set([...(mf.host_permissions || []), 'http://127.0.0.1/*'])];
+  await writeFile(path.join(ext, 'manifest.json'), JSON.stringify(mf, null, 2));
+  // El manifiesto temporal cambia: recalculamos el sello de la copia de prueba.
+  execFileSync(process.execPath, [path.join(ext, 'scripts', 'build-sello.mjs')], { stdio: 'ignore' });
+}
 const fixtures = path.join(here, 'fixtures');
 const shots = path.join(here, 'shots');
 const PW = process.env.PW_PATH || '/home/feardoom/.npm/_npx/e41f203b7505f1fb/node_modules/playwright';
@@ -18,6 +39,8 @@ const CHROME = process.env.CHROME || '/home/feardoom/.cache/ms-playwright/chromi
 const require = createRequire(import.meta.url);
 const { chromium } = require(PW);
 const MASTER = 'caballo-correcto-grapa';
+const ACCOUNT_EMAIL = 'ada@example.com';
+const ACCOUNT_PW = 'Cuenta-Segura-2026';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2' };
 const server = http.createServer(async (req, res) => {
@@ -31,6 +54,170 @@ const server = http.createServer(async (req, res) => {
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const BASE = `http://127.0.0.1:${server.address().port}`;
+
+/* ---------------- API AsyncVault simulada (en memoria) ---------------- */
+function createMockApi() {
+  const users = new Map();
+  const tokens = new Map();
+  const pending = new Map();
+  let seq = 0;
+  let tick = 0;
+  const stamp = () => new Date(Date.now() + (++tick)).toISOString();
+  const userJson = (u) => ({ id: u.id, name: u.name, email: u.email, password_provisional: !!u.provisional, created_at: u.created_at, updated_at: u.updated_at });
+  const issue = (u) => { const token = 'tok-' + (++seq); tokens.set(token, u); return token; };
+  const code6 = () => String(100000 + ((++seq * 7919) % 900000));
+  const send = (res, status, payload) => {
+    res.writeHead(status, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'Authorization, Content-Type, Accept', 'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS' });
+    res.end(JSON.stringify(payload));
+  };
+  const error = (res, status, message, extra) => send(res, status, Object.assign({ message }, extra || {}));
+  const readBody = (req) => new Promise((resolve) => {
+    let text = '';
+    req.on('data', (c) => { text += c; if (text.length > 20_000_000) req.destroy(); });
+    req.on('end', () => { try { resolve(text ? JSON.parse(text) : {}); } catch { resolve({}); } });
+  });
+  const auth = (req) => {
+    const h = req.headers.authorization || '';
+    const token = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+    return tokens.get(token) || null;
+  };
+  const srv = http.createServer(async (req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const p = u.pathname;
+    if (req.method === 'OPTIONS') return send(res, 204, {});
+    const body = req.method === 'GET' || req.method === 'DELETE' ? {} : await readBody(req);
+    if (p === '/api/vault/health') return send(res, 200, { data: { status: 'ok', database: true } });
+    if (p === '/api/vault/auth/register' && req.method === 'POST') {
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return error(res, 422, 'Escribe un correo válido.', { errors: { email: ['Escribe un correo válido.'] } });
+      if (password.length < 8) return error(res, 422, 'La contraseña debe tener al menos 8 caracteres.', { errors: { password: ['La contraseña debe tener al menos 8 caracteres.'] } });
+      if (users.has(email)) return error(res, 422, 'El valor del campo email ya está en uso.', { errors: { email: ['El valor del campo email ya está en uso.'] } });
+      const code = code6();
+      pending.set(email, { kind: 'register', code, name: String(body.name || '').trim(), password });
+      return send(res, 200, { data: { verification_required: true, email, expires_in: 900, dev_code: code } });
+    }
+    if (p === '/api/vault/auth/register/verify' && req.method === 'POST') {
+      const email = String(body.email || '').trim().toLowerCase();
+      const rec = pending.get(email);
+      if (!rec || rec.kind !== 'register' || rec.code !== String(body.code || '')) return error(res, 422, 'El código no es válido o venció.');
+      pending.delete(email);
+      const when = stamp();
+      const user = { id: 'u-' + (++seq), name: rec.name, email, password: rec.password, provisional: false, created_at: when, updated_at: when, vault: null, settings: {} };
+      users.set(email, user);
+      const token = issue(user);
+      return send(res, 201, { data: { token, token_expires_at: new Date(Date.now() + 30 * 86400000).toISOString(), user: userJson(user) } });
+    }
+    if (p === '/api/vault/auth/login' && req.method === 'POST') {
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      const user = users.get(email);
+      if (!user || user.password !== password) return error(res, 422, 'Correo o contraseña incorrectos.');
+      const code = code6();
+      pending.set(email, { kind: 'login', code });
+      return send(res, 200, { data: { verification_required: true, email, expires_in: 900, dev_code: code } });
+    }
+    if (p === '/api/vault/auth/login/verify' && req.method === 'POST') {
+      const email = String(body.email || '').trim().toLowerCase();
+      const rec = pending.get(email);
+      if (!rec || rec.kind !== 'login' || rec.code !== String(body.code || '')) return error(res, 422, 'El código no es válido o venció.');
+      pending.delete(email);
+      const user = users.get(email);
+      const token = issue(user);
+      return send(res, 200, { data: { token, token_expires_at: new Date(Date.now() + 30 * 86400000).toISOString(), user: userJson(user) } });
+    }
+    if (p === '/api/vault/auth/recover' && req.method === 'POST') {
+      const email = String(body.email || '').trim().toLowerCase();
+      const user = users.get(email);
+      if (user) {
+        const temp = 'Temp-' + code6();
+        user.password = temp; user.provisional = true; user.updated_at = stamp();
+        return send(res, 200, { data: { message: 'Si el correo tiene una cuenta, enviamos una clave provisoria.', dev_password: temp } });
+      }
+      return send(res, 200, { data: { message: 'Si el correo tiene una cuenta, enviamos una clave provisoria.' } });
+    }
+    if (p === '/api/vault/auth/logout' && req.method === 'POST') {
+      const h = req.headers.authorization || '';
+      const token = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+      if (!tokens.has(token)) return error(res, 401, 'No autenticado.');
+      tokens.delete(token);
+      return send(res, 200, { data: { ok: true } });
+    }
+    const user = auth(req);
+    if (!user) return error(res, 401, 'No autenticado.');
+    if (p === '/api/vault/auth/me' && req.method === 'GET') return send(res, 200, { data: userJson(user) });
+    if (p === '/api/vault/auth/password' && req.method === 'POST') {
+      if (String(body.current_password || '') !== user.password) return error(res, 422, 'La contraseña actual no es correcta.');
+      if (String(body.new_password || '').length < 8) return error(res, 422, 'La nueva contraseña debe tener al menos 8 caracteres.');
+      user.password = String(body.new_password); user.provisional = false; user.updated_at = stamp();
+      return send(res, 200, { data: { user: userJson(user) } });
+    }
+    if (p === '/api/vault/vault' && req.method === 'GET') {
+      return send(res, 200, { data: { vault: user.vault ? JSON.parse(JSON.stringify(user.vault)) : null, settings: JSON.parse(JSON.stringify(user.settings || {})), user: userJson(user) } });
+    }
+    if (p === '/api/vault/vault' && req.method === 'PUT') {
+      if (body.base_updated_at && user.vault && body.base_updated_at !== user.vault.updated_at) {
+        return error(res, 409, 'La bóveda cambió en otro dispositivo.', { vault: JSON.parse(JSON.stringify(user.vault)) });
+      }
+      const when = stamp();
+      const prev = user.vault || {};
+      user.vault = {
+        id: body.id, user_id: user.id, version: 4, kdf: body.kdf || 'PBKDF2-SHA256', iterations: Number(body.iterations) || 310000,
+        salt: body.salt, verifier: body.verifier, hint: body.hint || '', name: body.name || '', blob: body.blob || '',
+        data: body.data || {}, count: Number(body.count) || 0,
+        created_at: prev.created_at || when, updated_at: when,
+      };
+      user.updated_at = when;
+      return send(res, 200, { data: { updated_at: when, id: user.vault.id, count: user.vault.count } });
+    }
+    if (p === '/api/vault/vault' && req.method === 'PATCH') {
+      if (!user.vault) return error(res, 404, 'La bóveda no existe.');
+      if (body.base_updated_at && body.base_updated_at !== user.vault.updated_at) {
+        return error(res, 409, 'La bóveda cambió en otro dispositivo.', { vault: JSON.parse(JSON.stringify(user.vault)) });
+      }
+      const data = JSON.parse(JSON.stringify(user.vault.data || {}));
+      for (const patch of body.patches || []) {
+        const pathArr = patch.path || [];
+        if (!pathArr.length) continue;
+        let cur = data;
+        for (let i = 0; i < pathArr.length - 1; i++) {
+          if (!cur[pathArr[i]] || typeof cur[pathArr[i]] !== 'object') cur[pathArr[i]] = {};
+          cur = cur[pathArr[i]];
+        }
+        cur[pathArr[pathArr.length - 1]] = patch.value;
+      }
+      for (const rem of body.removes || []) {
+        if (!rem.length) continue;
+        let cur = data;
+        for (let i = 0; i < rem.length - 1; i++) cur = cur && cur[rem[i]];
+        if (cur && typeof cur === 'object') delete cur[rem[rem.length - 1]];
+      }
+      user.vault.data = data;
+      if (body.hint !== undefined) user.vault.hint = String(body.hint || '');
+      if (body.name !== undefined) user.vault.name = String(body.name || '');
+      if (body.count !== undefined) user.vault.count = Number(body.count) || 0;
+      user.vault.updated_at = stamp();
+      user.updated_at = user.vault.updated_at;
+      return send(res, 200, { data: { id: user.vault.id, count: user.vault.count, updated_at: user.vault.updated_at } });
+    }
+    if (p === '/api/vault/vault/settings' && req.method === 'PATCH') {
+      user.settings = body.settings && typeof body.settings === 'object' ? body.settings : {};
+      user.updated_at = stamp();
+      return send(res, 200, { data: { settings: user.settings } });
+    }
+    if (p === '/api/vault/vault' && req.method === 'DELETE') {
+      user.vault = null;
+      user.updated_at = stamp();
+      return send(res, 200, { data: { ok: true } });
+    }
+    return error(res, 404, 'No encontrado.');
+  });
+  return { srv, users, tokens };
+}
+const mockApi = createMockApi();
+const apiServer = mockApi.srv;
+await new Promise((r) => apiServer.listen(0, '127.0.0.1', r));
+const API_URL = `http://127.0.0.1:${apiServer.address().port}`;
 
 const userDir = await (await import('node:fs/promises')).mkdtemp(path.join(os.tmpdir(), 'vp-e2e-'));
 const headless = process.env.HEADLESS !== '0';
@@ -81,7 +268,7 @@ await step('onInstalled abre welcome.html', async () => {
   await welcome.waitForSelector('.welcome-cta .btn-primary');
   await welcome.click('.welcome-privacy summary');
   await sleep(150);
-  assert.match(await welcome.textContent('.welcome-privacy'), /Ni el servidor ni el desarrollador pueden leer/);
+  assert.match(await welcome.textContent('.welcome-privacy'), /ni el servidor ni el desarrollador pueden leer/i);
   await shot(welcome, '01-welcome');
 });
 
@@ -91,31 +278,34 @@ panel.on('console', (m) => { if (m.type() === 'error') console.error('    [panel
 panel.on('pageerror', (e) => errors.push('panel: ' + e.stack));
 await panel.setViewportSize({ width: 1280, height: 860 });
 await panel.goto(`chrome-extension://${extId}/panel.html`);
-async function chooseCreateGate() {
-  // «Crear cuenta nueva» ahora crea cuenta en la nube (con código al correo);
-  // las pruebas que no usan servidor eligen la bóveda solo local.
-  const local = panel.locator('.gate-card [data-act="gate-choose-local"]');
-  if (await local.count()) {
-    await local.click();
-    await panel.waitForSelector('#gate-name', { timeout: 10000 });
-    return;
-  }
-  if (!(await panel.locator('.gate-card [data-act="gate-choose-create"]').count())) return;
-  await panel.click('[data-act="gate-choose-create"]');
-  await panel.waitForSelector('#gate-name', { timeout: 10000 });
+// El mock local hace de Hub AsyncVault; en producción la URL por defecto es
+// https://hub.asyncode.cl. La URL se guarda en la sesión (nunca en disco).
+await panel.evaluate((url) => new Promise((resolve) => chrome.storage.session.set({ settings: { autoLockMin: 15, deleteAfterCopySec: 0, keepSignedIn: false, cloudUrl: url } }, resolve)), API_URL);
+await panel.reload();
+async function readDevCode(page) {
+  await page.waitForFunction(() => /tu código es\s*\d{6}/i.test(document.body.innerText || ''), null, { timeout: 10000 });
+  return page.evaluate(() => {
+    const m = (document.body.innerText || '').match(/tu código es\s*(\d{6})/i);
+    return m ? m[1] : '';
+  });
 }
-await step('panel abre en el asistente de creación', async () => {
+await step('panel abre en el asistente: crear cuenta, verificar correo con código y elegir maestra', async () => {
   await panel.waitForSelector('.gate-card h1');
   assert.match(await panel.textContent('.gate-card h1'), /¿Ya tienes cuenta\?/);
-  await chooseCreateGate();
-  assert.match(await panel.textContent('.gate-card h1'), /Tu bóveda empieza aquí/);
+  await panel.click('[data-act="gate-choose-create"]');
+  await panel.waitForSelector('#gate-signup-email');
+  assert.match(await panel.textContent('.gate-card h1'), /Crea tu cuenta/);
+  await panel.fill('#gate-signup-name', 'Ada Lovelace');
+  await panel.fill('#gate-signup-email', ACCOUNT_EMAIL);
+  await panel.fill('#gate-signup-password', ACCOUNT_PW);
   await shot(panel, '02-panel-setup-1');
-});
-await step('asistente: paso 1 (nombre), paso 2 (maestra + pista), paso 3 (confirmar)', async () => {
-  await panel.fill('#gate-name', 'Ada Lovelace');
-  await panel.fill('#gate-email', 'ada@example.com');
   await panel.click('#gate-form button[type=submit]');
-  await panel.waitForSelector('#gate-pass');
+  await panel.waitForSelector('#gate-cloud-code-input', { timeout: 10000 });
+  const regCode = await readDevCode(panel);
+  assert.ok(regCode, 'código de verificación visible en modo desarrollo');
+  await panel.fill('#gate-cloud-code-input', regCode);
+  await panel.waitForSelector('#gate-pass', { timeout: 10000 });
+  assert.match(await panel.textContent('.gate-card h1'), /Elige tu contraseña maestra/);
   await panel.fill('#gate-pass', MASTER);
   await panel.fill('#gate-hint', 'el caballo de la grapa');
   await shot(panel, '03-panel-setup-2');
@@ -123,9 +313,15 @@ await step('asistente: paso 1 (nombre), paso 2 (maestra + pista), paso 3 (confir
   await panel.waitForSelector('#gate-pass2');
   await panel.fill('#gate-pass2', MASTER);
   await panel.click('#gate-form button[type=submit]');
-  await panel.waitForSelector('.shell .side');
+  await panel.waitForSelector('.shell .side', { timeout: 15000 });
   await panel.waitForSelector('.topbar h1');
   await sleep(300);
+  const remote = mockApi.users.get(ACCOUNT_EMAIL);
+  assert.ok(remote && remote.vault && remote.vault.data && remote.vault.data.version === 4, 'bóveda v4 cifrada en el mock de la API');
+  const stored = await panel.evaluate(async () => ({ local: await chrome.storage.local.get(null), session: await chrome.storage.session.get(null) }));
+  assert.ok(!('vault' in stored.local) && !('meta' in stored.local) && !('settings' in stored.local), 'sin bóveda ni metadatos en disco');
+  assert.ok(stored.local.vpCloud && stored.local.vpCloud.token, 'solo la sesión de cuenta en disco');
+  assert.ok(stored.session.vault && stored.session.meta && stored.session.settings, 'bóveda/metadatos/ajustes en memoria de sesión');
   await shot(panel, '04-panel-home-vacia');
 });
 
@@ -908,10 +1104,12 @@ await step('panel: ajustes (pista, auto-bloqueo, exportar)', async () => {
   const js = JSON.parse(await fs.readFile(p, 'utf8'));
   assert.equal(js.entries.length, 1);
   assert.equal(js.entries[0].password, 'S3creta-Google-77!');
-  // Sincronización AsyncVault: la tarjeta aparece en Ajustes (sin sesión, solo local).
+  // Sincronización AsyncVault: la cuenta creada al inicio sigue conectada a la API.
   assert.ok(await panel.locator('#cloud-card').count(), 'tarjeta de sincronización AsyncVault en Ajustes');
-  assert.match(await panel.textContent('#cloud-card'), /Sin sesión/);
-  assert.ok(await panel.locator('#set-cloud-url').inputValue(), 'URL del servidor por defecto');
+  const cloudCardText = await panel.textContent('#cloud-card');
+  assert.match(cloudCardText, /Conectado/);
+  assert.match(cloudCardText, /ada@example\.com/);
+  assert.ok(await panel.locator('#set-cloud-url').inputValue(), 'URL del servidor configurada');
   // Con la sesión abierta, abrir el panel no debe cerrar la sesión de la bóveda.
   await panel.reload();
   await panel.waitForSelector('.shell .side', { timeout: 10000 });
@@ -920,12 +1118,13 @@ await step('panel: «mantener sesión» desactiva el auto-bloqueo y persiste la 
   await panel.click('.nav-item[data-view="settings"]');
   await panel.waitForSelector('#set-keep-session');
   const readState = () => panel.evaluate(async () => {
-    const got = await chrome.storage.local.get(['settings', 'vpKeepSession']);
+    const got = await chrome.storage.session.get(['settings']);
+    const local = await chrome.storage.local.get(['vpKeepSession']);
     const alarm = await new Promise((res) => chrome.alarms.get('vp-autolock', (a) => res(a || null)));
     const sel = document.getElementById('set-autolock');
     return {
       keep: !!(got.settings && got.settings.keepSignedIn),
-      persisted: !!(got.vpKeepSession && got.vpKeepSession.keyJwk),
+      persisted: !!(local.vpKeepSession && local.vpKeepSession.keyJwk),
       alarm: !!alarm,
       selectDisabled: !!(sel && sel.disabled),
     };
@@ -979,7 +1178,7 @@ await step('bloquear: el panel pide la maestra y muestra la pista; la tarjeta de
   const hintHidden = await panel.evaluate(() => document.getElementById('gate-hint').classList.contains('hidden'));
   await panel.click('.gate-security summary');
   await sleep(150);
-  assert.match(await panel.textContent('.gate-security'), /Ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas/);
+  assert.match(await panel.textContent('.gate-security'), /ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas/i);
   await shot(panel, '16-panel-bloqueo');
   // la tarjeta de la web se ha cerrado (vp:lock-ui)
   await sleep(500);
@@ -999,77 +1198,55 @@ await step('maestra incorrecta muestra error; correcta desbloquea', async () => 
 });
 
 /* ---------------- AsyncVault: cuenta y sincronización con la API ---------------- */
-const CLOUD_URL = process.env.ASYNCVAULT_TEST_URL || '';
-if (CLOUD_URL) {
-  const cloudEmail = `e2e-${Date.now()}@example.test`;
-  const accountPw = 'Cuenta-E2E-2026';
-  await step('AsyncVault: crear cuenta y sincronizar la bóveda con la API (queda cifrada)', async () => {
-    await panel.bringToFront();
-    await panel.click('.nav-item[data-view="settings"]');
-    await panel.waitForSelector('#cloud-card');
-    await panel.fill('#set-cloud-url', CLOUD_URL);
-    await panel.click('[data-act="save-cloud-url"]');
-    await sleep(600);
-    await panel.fill('#cloud-email', cloudEmail);
-    await panel.fill('#cloud-password', accountPw);
-    await panel.click('[data-act="cloud-register"]');
-    // El registro pide verificar el correo con un código de 6 dígitos.
-    await panel.waitForSelector('#cloud-code', { timeout: 15000 });
-    const regCode = await panel.evaluate(() => {
-      const text = document.querySelector('#cloud-card')?.textContent || '';
-      const m = text.match(/tu código es\s*(\d{6})/i);
-      return m ? m[1] : '';
-    });
-    assert.ok(regCode, 'código de verificación visible en modo desarrollo');
-    await panel.fill('#cloud-code', regCode);
-    // El componente de verificación envía solo al completar los 6 dígitos.
-    // Al verificar se abre la sesión de cuenta, enlaza la bóveda local (la sube) y repinta Ajustes.
-    await panel.waitForFunction(() => {
-      const card = document.querySelector('#cloud-card');
-      return card && /Sincronizar ahora/.test(card.textContent || '') && /@example\.test/.test(card.textContent || '');
-    }, null, { timeout: 20000 });
-    await sleep(600);
-    await shot(panel, '15-panel-ajustes-sincronizado');
-    // La API tiene la bóveda cifrada (sin la contraseña maestra ni la entrada en claro).
-    const { vpCloud } = await panel.evaluate(() => chrome.storage.local.get('vpCloud'));
-    const res = await fetch(CLOUD_URL + '/api/vault/vault', { headers: { Authorization: 'Bearer ' + vpCloud.token, Accept: 'application/json' } });
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.ok(body.data.vault && body.data.vault.data && body.data.vault.data.version === 3, 'JSONB cifrado en el servidor');
-    assert.ok(body.data.vault.data.items && Object.keys(body.data.vault.data.items).length === 1, 'credencial guardada por campos en JSONB');
-    const raw = JSON.stringify(body.data);
-    assert.ok(!raw.includes(MASTER) && !raw.includes('S3creta-Google-77!'), 'el servidor no ve datos en claro');
-    assert.equal(body.data.vault.count, 1);
-  });
-  await step('AsyncVault: cerrar sesión de cuenta y volver a entrar mantiene la bóveda cifrada', async () => {
-    await panel.click('[data-act="cloud-logout"]');
-    await panel.waitForFunction(() => /Sin sesión/.test(document.querySelector('#cloud-card')?.textContent || ''), null, { timeout: 8000 });
-    await panel.fill('#cloud-email', cloudEmail);
-    await panel.fill('#cloud-password', accountPw);
-    await panel.click('[data-act="cloud-login"]');
-    await panel.waitForSelector('#cloud-code', { timeout: 15000 });
-    const loginCode = await panel.evaluate(() => {
-      const text = document.querySelector('#cloud-card')?.textContent || '';
-      const m = text.match(/tu código es\s*(\d{6})/i);
-      return m ? m[1] : '';
-    });
-    assert.ok(loginCode, 'código de inicio de sesión visible en modo desarrollo');
-    await panel.fill('#cloud-code', loginCode);
-    await panel.waitForFunction(() => /Conectado/.test(document.querySelector('#cloud-card')?.textContent || ''), null, { timeout: 15000 });
-    // La bóveda local sigue desbloqueada: no se pide la maestra al reconectar.
-    await panel.click('.nav-item[data-view="passwords"]');
-    await panel.waitForSelector('.entries-card .entry-row', { timeout: 8000 });
-    await panel.click('.nav-item[data-view="settings"]');
-    await panel.click('[data-act="lock"]');
-    await panel.waitForSelector('#gate-pass', { timeout: 8000 });
-  });
-} else {
-  console.log('  (AsyncVault · cloud E2E omitido: define ASYNCVAULT_TEST_URL)');
-}
+const CLOUD_URL = API_URL;
+await step('AsyncVault: sincronizar y comprobar que la API guarda la bóveda cifrada v4', async () => {
+  await panel.bringToFront();
+  await panel.click('.nav-item[data-view="settings"]');
+  await panel.waitForSelector('#cloud-card');
+  assert.match(await panel.textContent('#cloud-card'), /Conectado/);
+  await panel.click('[data-act="cloud-sync"]');
+  await sleep(700);
+  const { vpCloud } = await panel.evaluate(() => chrome.storage.local.get('vpCloud'));
+  const res = await fetch(CLOUD_URL + '/api/vault/vault', { headers: { Authorization: 'Bearer ' + vpCloud.token, Accept: 'application/json' } });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.ok(body.data.vault && body.data.vault.data && body.data.vault.data.version === 4, 'JSONB cifrado v4 en el servidor');
+  assert.ok(body.data.vault.data.passwords && Object.keys(body.data.vault.data.passwords).length === 1, 'credencial cifrada en la sección passwords');
+  const raw = JSON.stringify(body.data.vault.data);
+  assert.ok(!raw.includes(MASTER) && !raw.includes('S3creta-Google-77!') && !raw.includes('ada@gmail.com'), 'el servidor no ve datos en claro');
+  assert.equal(body.data.vault.count, 1);
+});
+await step('AsyncVault: cerrar sesión borra memoria y volver a entrar restaura la bóveda desde la API', async () => {
+  await panel.click('[data-act="cloud-logout"]');
+  await panel.waitForSelector('[data-act="gate-choose-signin"]', { timeout: 10000 });
+  const afterLogout = await panel.evaluate(async () => ({ local: await chrome.storage.local.get(null), session: await chrome.storage.session.get(null) }));
+  assert.ok(!afterLogout.local.vpCloud && !afterLogout.local.vpKeepSession, 'sin sesión de cuenta ni clave persistida en disco');
+  assert.ok(!afterLogout.session.vault && !afterLogout.session.meta, 'sin bóveda ni metadatos en memoria de sesión');
+  // En producción la URL por defecto es hub.asyncode.cl; en la prueba apuntamos al mock local.
+  await panel.evaluate((url) => new Promise((resolve) => chrome.storage.session.set({ settings: { autoLockMin: 15, deleteAfterCopySec: 0, keepSignedIn: false, cloudUrl: url } }, resolve)), API_URL);
+  await panel.click('[data-act="gate-choose-signin"]');
+  await panel.waitForSelector('#gate-cloud-email');
+  await panel.fill('#gate-cloud-email', ACCOUNT_EMAIL);
+  await panel.fill('#gate-cloud-password', ACCOUNT_PW);
+  await panel.fill('#gate-cloud-master', MASTER);
+  await panel.click('#gate-form button[type=submit]');
+  await panel.waitForSelector('#gate-cloud-code-input', { timeout: 10000 });
+  const loginCode = await readDevCode(panel);
+  assert.ok(loginCode, 'código de inicio de sesión visible en modo desarrollo');
+  await panel.fill('#gate-cloud-code-input', loginCode);
+  // finishCloud usa la maestra indicada y abre la bóveda restaurada desde la API.
+  await panel.waitForSelector('.shell .side', { timeout: 15000 });
+  await panel.click('.nav-item[data-view="passwords"]');
+  await panel.waitForSelector('.entries-card .entry-row', { timeout: 8000 });
+  assert.match(await panel.textContent('.entries-card'), /ada@gmail\.com/);
+  // Volvemos a bloquear para las pruebas posteriores.
+  await panel.click('.nav-item[data-view="settings"]');
+  await panel.click('[data-act="lock"]');
+  await panel.waitForSelector('#gate-pass', { timeout: 8000 });
+});
 
 /* ---------------- tipos de elemento, carpetas y papelera ---------------- */
 async function ensurePanelUnlocked() {
-  await chooseCreateGate();
   if (await panel.locator('#gate-pass').count()) {
     await panel.fill('#gate-pass', MASTER);
     await panel.click('#gate-form button[type=submit]');
@@ -1279,12 +1456,7 @@ await step('panel: papelera (mover, 30 días, restaurar, eliminar definitivament
 
 await step('aviso de guardar: sobrevive a una recarga tras pulsar Entrar y permite guardar', async () => {
   // Tras las pruebas de nube el panel puede quedar bloqueado: lo desbloqueamos para comprobar el guardado real.
-  await chooseCreateGate();
-  if (await panel.locator('#gate-pass').count()) {
-    await panel.fill('#gate-pass', MASTER);
-    await panel.click('#gate-form button[type=submit]');
-    await panel.waitForSelector('.shell .side', { timeout: 10000 });
-  }
+  await ensurePanelUnlocked();
   await site.goto(`${BASE}/login-lento.html`);
   await site.fill('#identifier', 'lento@example.com');
   await site.fill('#password', 'Clave-Lenta-77!');
@@ -1317,7 +1489,7 @@ await step('aviso de guardar: sobrevive a una recarga tras pulsar Entrar y permi
 const SPANISH_HINTS = /(Configuración|Ajustes|Contraseña|Bóveda|Buscar|Cerrar|Guardar|Eliminar|Inicio|Seguridad|Papelera|Generador|Idioma|Privacidad|Bienvenido|Crear mi bóveda|Más tarde|Sincronización)/;
 
 await step('i18n: cambiar a inglés traduce panel, privacidad, bienvenida y tarjeta web', async () => {
-  await panel.evaluate(() => new Promise((resolve) => chrome.storage.local.set({ lang: 'en' }, resolve)));
+  await panel.evaluate(() => new Promise((resolve) => chrome.storage.session.set({ lang: 'en' }, resolve)));
   await panel.goto(`chrome-extension://${extId}/panel.html`);
   await panel.waitForSelector('.shell .side, .gate-card', { timeout: 10000 });
   await sleep(600);
@@ -1362,7 +1534,7 @@ await step('i18n: cambiar a inglés traduce panel, privacidad, bienvenida y tarj
     return /Saved credentials|No keys for this site|No credentials/.test(c.textContent || '');
   }, null, { timeout: 8000 });
   // Dejamos el idioma en español para el resto del entorno.
-  await panel.evaluate(() => new Promise((resolve) => chrome.storage.local.set({ lang: 'es' }, resolve)));
+  await panel.evaluate(() => new Promise((resolve) => chrome.storage.session.set({ lang: 'es' }, resolve)));
 });
 
 await step('i18n: idioma no soportado muestra el selector y no la interfaz', async () => {
@@ -1419,4 +1591,6 @@ console.log(`\n${passed} pasos OK, ${failed} fallidos`);
 if (failed) process.exitCode = 1;
 await context.close().catch(() => {});
 server.close();
+apiServer.close();
 await (await import('node:fs/promises')).rm(userDir, { recursive: true, force: true }).catch(() => {});
+await rm(extRoot, { recursive: true, force: true }).catch(() => {});

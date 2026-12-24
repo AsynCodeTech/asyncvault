@@ -40,7 +40,7 @@
           <span class="pv-pill">PBKDF2-SHA256 · 310 000 iteraciones</span>
           <span class="pv-pill">Sin analítica ni rastreo</span>
           <span class="pv-pill">Sin código remoto</span>
-          <span class="pv-pill">Funciona sin conexión</span>
+          <span class="pv-pill">Datos siempre desde la API</span>
         </div>
       </div>
     </section>
@@ -56,11 +56,11 @@
         </div>
         <div class="pv-tr" role="row">
           <div role="cell"><strong>Tu dispositivo</strong><span>Único lugar donde se descifra</span></div>
-          <div role="cell">Tus contraseñas, tarjetas, notas, contactos, passkeys y documentos mientras la bóveda está desbloqueada. Al bloquearla, la clave sale de memoria.</div>
+          <div role="cell">Tus contraseñas, tarjetas, notas, contactos, passkeys y documentos mientras la bóveda está desbloqueada. Al bloquearla, la clave sale de memoria. La copia de trabajo vive solo en la memoria de sesión del navegador y se trae de la API.</div>
           <div role="cell"><span class="pv-tag ok">Siempre</span></div>
         </div>
         <div class="pv-tr" role="row">
-          <div role="cell"><strong>Servidor AsyncVault</strong><span>Solo si activas la sincronización</span></div>
+          <div role="cell"><strong>Servidor AsyncVault</strong><span>Siempre (API de tu cuenta)</span></div>
           <div role="cell">Bloque cifrado <code>{ iv, data }</code>, sal, verificador, pista opcional, nombre de la bóveda, contador y fechas. Además, los datos de tu cuenta: correo, nombre y hash bcrypt de la contraseña de cuenta (distinta de la maestra). <b>Nunca</b> tus claves, tarjetas o documentos en claro.</div>
           <div role="cell"><span class="pv-tag warn">Solo cifrado</span></div>
         </div>
@@ -87,15 +87,15 @@
         </article>
         <article class="pv-card">
           <h3>Tu contraseña maestra nunca viaja</h3>
-          <p>No se escribe en disco ni se envía al servidor. Se pide para descifrar la bóveda. Solo si activas «Mantener sesión» la clave derivada queda en este dispositivo, y se borra al pulsar <b>Bloquear</b>, al desactivar la opción o al borrar la bóveda.</p>
+          <p>Tu contraseña maestra no se escribe en disco ni se envía al servidor. La bóveda se trae cifrada desde la API y solo se descifra en memoria mientras está desbloqueada. Solo si activas «Mantener sesión» la clave derivada queda en el almacenamiento local de este dispositivo, y se borra al pulsar <b>Bloquear</b>, al desactivar la opción o al borrar la bóveda.</p>
         </article>
         <article class="pv-card">
           <h3>El servidor solo guarda un bloque ilegible</h3>
-          <p>Si sincronizas, la API recibe únicamente el blob cifrado y metadatos mínimos. La contraseña de la cuenta (login de la API) se guarda como hash bcrypt y es distinta de la maestra. Quien administre la base de datos vería texto cifrado.</p>
+          <p>La API recibe únicamente el bloque cifrado y metadatos mínimos. La contraseña de la cuenta (login de la API) se guarda como hash bcrypt y es distinta de la maestra. Quien administre la base de datos vería texto cifrado.</p>
         </article>
         <article class="pv-card">
           <h3>Tú tienes el control</h3>
-          <p>La sincronización es opcional. Puedes bloquear la bóveda cuando quieras, ajustar el bloqueo automático, exportar una copia solo cuando lo pidas y borrar la bóveda (y su copia en el servidor) desde Ajustes. El relleno solo se envía a la pestaña activa cuando tú lo pides.</p>
+          <p>La bóveda vive en tu cuenta AsyncVault y se consulta a través de su API, por lo que necesitas conexión para abrirla o guardar cambios. Puedes bloquearla cuando quieras, ajustar el bloqueo automático, exportar una copia solo cuando lo pidas y borrar la bóveda (y su copia en el servidor) desde Ajustes. El relleno solo se envía a la pestaña activa cuando tú lo pides.</p>
         </article>
       </div>
     </section>
@@ -142,8 +142,8 @@
       <h2>Cómo puedes comprobarlo</h2>
       <p class="pv-sub">No hace falta confiar por fe.</p>
       <ol class="pv-steps" data-i18n-html="pv.steps">
-        <li><b>Sin conexión.</b> Desconecta la red y desbloquea la bóveda: podrás ver, copiar y rellenar tus datos sin ninguna petición.</li>
-        <li><b>DevTools → Red.</b> Abre las herramientas de desarrollo mientras desbloqueas o guardas: no sale ningún dato en claro; con la sincronización activa solo viaja el bloque cifrado <code>{ iv, data }</code>.</li>
+        <li><b>Sin bóveda en disco.</b> La bóveda cifrada se trae de la API y solo vive en la memoria de sesión mientras el navegador está abierto; en disco únicamente queda la sesión de tu cuenta y, si lo activas, la clave de «Mantener sesión».</li>
+        <li><b>DevTools → Red.</b> Abre las herramientas de desarrollo mientras desbloqueas o guardas: no sale ningún dato en claro; solo viaja el bloque cifrado <code>{ iv, data }</code>.</li>
         <li><b>Permisos acotados.</b> En <code>chrome://extensions</code> verás <code>storage</code>, <code>unlimitedStorage</code>, <code>tabs</code>, <code>alarms</code>, <code>clipboardRead</code> y acceso a <code>https://hub.asyncode.cl</code>; el content script solo se ejecuta en páginas <code>http</code>/<code>https</code> para detectar formularios de acceso y rellenarlos cuando tú lo pides. El portapapeles solo se lee para vaciarlo tras copiar una contraseña; nunca se envía nada.</li>
         <li><b>Código legible y sin código remoto.</b> La extensión se distribuye sin ofuscar y todos sus archivos están dentro del paquete; puedes revisarlos o recalcular el sello por tu cuenta.</li>
         <li><b>Recalcula el sello.</b> Copia la carpeta de la extensión y ejecuta <code>node scripts/build-sello.mjs</code>: el resultado debe coincidir con la huella de esta página y con la publicada. Si alguien modificó un archivo —aunque sea un solo carácter— la huella cambia.</li>

@@ -16,10 +16,81 @@ const VP = globalThis.VP;
 const VPCrypto = globalThis.VPCrypto;
 const DEFAULT_CLOUD_URL = (typeof __VP_DEFAULT_CLOUD_URL__ !== 'undefined' && __VP_DEFAULT_CLOUD_URL__) || 'https://hub.asyncode.cl';
 
+/* La bóveda y sus metadatos viven SOLO en chrome.storage.session (memoria del
+ * navegador, nunca en disco). Se traen de la API al iniciar sesión y cada
+ * cambio se envía a la API; al cerrar sesión se borran. En disco solo queda el
+ * token de la cuenta mientras hay sesión iniciada (y la sesión persistida si
+ * el usuario activa «Mantener sesión»). */
+const SESSION_STATE_KEYS = new Set(['meta', 'vault', 'settings', 'lang', 'welcomeSeen']);
+const LEGACY_LOCAL_KEYS = ['vault', 'meta', 'settings', 'lang', 'welcomeSeen'];
+/** Permite que los content scripts lean `lang` de chrome.storage.session. */
+function allowSessionForContentScripts() {
+  try {
+    const p = chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' });
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch { /* storage.session no disponible */ }
+}
+/**
+ * Migra (a la sesión) los ajustes/idioma antiguos y borra cualquier resto de
+ * bóveda o metadatos que versiones previas guardaban en disco. En disco solo
+ * quedan la sesión de cuenta (`vpCloud`) y la clave persistida opcional.
+ */
+async function purgeLegacyLocalState({ migrate = true } = {}) {
+  try {
+    const local = await chrome.storage.local.get(LEGACY_LOCAL_KEYS);
+    if (migrate) {
+      const session = await chrome.storage.session.get(LEGACY_LOCAL_KEYS);
+      const move = {};
+      for (const k of ['settings', 'lang', 'welcomeSeen']) {
+        if (local[k] !== undefined && session[k] === undefined) move[k] = local[k];
+      }
+      if (Object.keys(move).length) await chrome.storage.session.set(move);
+    }
+    const present = LEGACY_LOCAL_KEYS.filter((k) => local[k] !== undefined);
+    if (present.length) await chrome.storage.local.remove(present);
+  } catch { /* opcional */ }
+}
+allowSessionForContentScripts();
+const keyList = (keys) => {
+  if (keys == null) return null;
+  if (typeof keys === 'string') return [keys];
+  if (Array.isArray(keys)) return keys.slice();
+  return Object.keys(keys);
+};
 const localStore = {
-  getLocal: async (keys) => chrome.storage.local.get(keys),
-  setLocal: async (values) => chrome.storage.local.set(values),
-  removeLocal: async (keys) => chrome.storage.local.remove(keys),
+  getLocal: async (keys) => {
+    const names = keyList(keys);
+    if (!names) {
+      const [local, session] = await Promise.all([chrome.storage.local.get(null), chrome.storage.session.get(null)]);
+      const out = {};
+      for (const [k, v] of Object.entries(local)) if (!SESSION_STATE_KEYS.has(k)) out[k] = v;
+      for (const k of Object.keys(session)) if (SESSION_STATE_KEYS.has(k)) out[k] = session[k];
+      return out;
+    }
+    const localKeys = names.filter((k) => !SESSION_STATE_KEYS.has(k));
+    const sessionKeys = names.filter((k) => SESSION_STATE_KEYS.has(k));
+    const [local, session] = await Promise.all([
+      localKeys.length ? chrome.storage.local.get(localKeys) : Promise.resolve({}),
+      sessionKeys.length ? chrome.storage.session.get(sessionKeys) : Promise.resolve({}),
+    ]);
+    return Object.assign({}, local, session);
+  },
+  setLocal: async (values) => {
+    const localValues = {}, sessionValues = {};
+    for (const [k, v] of Object.entries(values || {})) {
+      if (SESSION_STATE_KEYS.has(k)) sessionValues[k] = v;
+      else localValues[k] = v;
+    }
+    if (Object.keys(localValues).length) await chrome.storage.local.set(localValues);
+    if (Object.keys(sessionValues).length) await chrome.storage.session.set(sessionValues);
+  },
+  removeLocal: async (keys) => {
+    const names = keyList(keys) || [];
+    const localKeys = names.filter((k) => !SESSION_STATE_KEYS.has(k));
+    const sessionKeys = names.filter((k) => SESSION_STATE_KEYS.has(k));
+    if (localKeys.length) await chrome.storage.local.remove(localKeys);
+    if (sessionKeys.length) await chrome.storage.session.remove(sessionKeys);
+  },
   getSession: async () => { try { return (await chrome.storage.session.get('vpSession')).vpSession || null; } catch { return null; } },
   setSession: async (data) => { try { await chrome.storage.session.set({ vpSession: data }); } catch { /* storage.session no disponible */ } },
   clearSession: async () => { try { await chrome.storage.session.remove('vpSession'); } catch { /* opcional */ } },
@@ -313,6 +384,13 @@ const handlers = {
   },
   'vp:cloud-logout': async () => {
     const r = await cloud.logout();
+    // Cerrar sesión borra la clave, la bóveda en memoria y cualquier resto local.
+    try { await actions.lock('logout'); } catch { /* opcional */ }
+    try { await chrome.storage.session.clear(); } catch { /* opcional */ }
+    try { await chrome.storage.local.remove(LEGACY_LOCAL_KEYS.concat(['vpKeepSession'])); } catch { /* opcional */ }
+    pendingFallback.clear();
+    notifyTabs({ type: 'vp:lock-ui' });
+    broadcast({ type: 'vp:locked', reason: 'logout' });
     broadcast({ type: 'vp:cloud' });
     return r;
   },
@@ -364,11 +442,17 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 });
 
 chrome.runtime.onStartup.addListener(async () => {
-  // Si «Mantener sesión» está activo, `status` recupera la clave persistida en
-  // este dispositivo y la bóveda sigue desbloqueada tras reiniciar el navegador.
-  // Si no, al arrancar no hay sesión: `lock` limpia restos. Nunca debe borrar
-  // la bóveda durante el alta inicial (si el SW se reinicia antes de crear la
-  // sesión, no hay meta que bloquear).
+  allowSessionForContentScripts();
+  // En disco solo deben quedar la sesión de cuenta y la clave persistida opcional.
+  await purgeLegacyLocalState();
+  try {
+    const acc = await cloud.account();
+    if (acc && acc.signedIn && await cloud.isConfigured()) {
+      // La API es la fuente de verdad: traemos bóveda, metadatos y ajustes antes
+      // de intentar restaurar una sesión persistida («Mantener sesión»).
+      await actions.pullFromCloud().catch(() => {});
+    }
+  } catch { /* sin red o sin sesión */ }
   const st = await actions.status().catch(() => null);
   if (!st || !st.configured) return;
   if (st.keepSignedIn && st.unlocked) return;
@@ -378,14 +462,11 @@ chrome.runtime.onStartup.addListener(async () => {
 });
 
 chrome.runtime.onInstalled.addListener(async (details) => {
+  allowSessionForContentScripts();
+  await purgeLegacyLocalState();
   if (details.reason !== 'install') return;
   try {
-    const { welcomeSeen } = await chrome.storage.local.get('welcomeSeen');
+    const { welcomeSeen } = await chrome.storage.session.get('welcomeSeen');
     if (!welcomeSeen) await chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') });
   } catch { /* opcional */ }
 });
-
-// Al arrancar el navegador, si hay sesión de cuenta, traemos cambios de la nube
-// (si hay red). Esto actualiza el almacén local cifrado; si la bóveda remota
-// cambió, requiere volver a introducir la maestra.
-chrome.runtime.onStartup.addListener(() => { actions.pullFromCloud().catch(() => {}); });

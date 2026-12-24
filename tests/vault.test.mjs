@@ -17,21 +17,137 @@ for (const f of ['lib/util.js', 'lib/crypto.js', 'lib/vault.js']) {
   vm.runInThisContext(readFileSync(path.join(root, f), 'utf8'), { filename: f });
 }
 
+const SESSION_KEYS = new Set(['meta', 'vault', 'settings', 'lang', 'welcomeSeen']);
+const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+function makeFakeCloud() {
+  const cloud = {
+    signedIn: true,
+    configured: true,
+    fail: {},
+    patches: [],
+    puts: [],
+    remote: { vault: null, settings: {} },
+    account: async () => ({ ok: true, signedIn: cloud.signedIn, configured: cloud.configured, user: cloud.signedIn ? { email: 'ada@example.com' } : null }),
+    isConfigured: async () => cloud.configured,
+    getBase: async () => 'https://hub.example.test',
+    getVault: async () => {
+      if (cloud.fail.getVault) return { ok: false, offline: true, error: 'Sin conexión con la API' };
+      return { ok: true, vault: cloud.remote.vault ? clone(cloud.remote.vault) : null, settings: clone(cloud.remote.settings || {}), user: { email: 'ada@example.com' } };
+    },
+    putVault: async (payload) => {
+      const fail = typeof cloud.fail.putVault === 'function' ? cloud.fail.putVault(payload) : cloud.fail.putVault;
+      if (fail) return { ok: false, offline: true, error: 'No se pudo guardar en la API' };
+      cloud.puts.push(clone(payload));
+      if (payload.base_updated_at && cloud.remote.vault && payload.base_updated_at !== cloud.remote.vault.updated_at) {
+        return { ok: false, status: 409, error: 'Conflicto', body: { vault: clone(cloud.remote.vault) } };
+      }
+      const prev = cloud.remote.vault || {};
+      const ts = cloud.nextTs();
+      const row = {
+        id: payload.id, version: 4, kdf: payload.kdf, iterations: payload.iterations,
+        salt: payload.salt, verifier: payload.verifier, hint: payload.hint || '', name: payload.name || '',
+        count: payload.count || 0, data: clone(payload.data), blob: '',
+        created_at: prev.created_at || new Date(ts).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        updated_at: ts,
+      };
+      cloud.remote.vault = row;
+      return { ok: true, data: { updated_at: row.updated_at } };
+    },
+    patchVault: async (payload) => {
+      const fail = typeof cloud.fail.patchVault === 'function' ? cloud.fail.patchVault(payload) : cloud.fail.patchVault;
+      if (fail) return { ok: false, offline: true, error: 'No se pudo guardar en la API' };
+      cloud.patches.push(clone(payload));
+      const row = cloud.remote.vault;
+      if (!row) return { ok: false, status: 404, error: 'No hay bóveda' };
+      if (payload.base_updated_at && payload.base_updated_at !== row.updated_at) {
+        return { ok: false, status: 409, error: 'Conflicto', body: { vault: clone(row) } };
+      }
+      const data = clone(row.data || {});
+      for (const patch of payload.patches || []) {
+        const path = patch.path;
+        let cur = data;
+        for (let i = 0; i < path.length - 1; i++) {
+          if (!cur[path[i]] || typeof cur[path[i]] !== 'object') cur[path[i]] = {};
+          cur = cur[path[i]];
+        }
+        cur[path[path.length - 1]] = clone(patch.value);
+      }
+      for (const path of payload.removes || []) {
+        let cur = data;
+        for (let i = 0; i < path.length - 1; i++) cur = cur && cur[path[i]];
+        if (cur && typeof cur === 'object') delete cur[path[path.length - 1]];
+      }
+      row.data = data;
+      if (payload.hint !== undefined) row.hint = payload.hint;
+      if (payload.name !== undefined) row.name = payload.name;
+      if (payload.count !== undefined) row.count = payload.count;
+      row.updated_at = cloud.nextTs();
+      return { ok: true, data: { updated_at: row.updated_at } };
+    },
+    putSettings: async (settings) => {
+      if (cloud.fail.putSettings) return { ok: false, offline: true, error: 'No se pudieron guardar los ajustes en la API' };
+      cloud.remote.settings = clone(settings || {});
+      return { ok: true, data: { settings: clone(cloud.remote.settings) } };
+    },
+    deleteVault: async () => {
+      if (cloud.fail.deleteVault) {
+        const f = cloud.fail.deleteVault;
+        return { ok: false, status: f === true ? 500 : f.status, offline: !!f.offline, error: 'No se pudo borrar en la API' };
+      }
+      if (!cloud.remote.vault) return { ok: false, status: 404, error: 'No existe' };
+      cloud.remote.vault = null;
+      return { ok: true };
+    },
+    nextTs: () => { cloud._ts += 1000; return cloud._ts; },
+  };
+  cloud._ts = 1_700_000_000_000;
+  return cloud;
+}
+
 function makeEnv() {
+  // `local` simula chrome.storage.local (disco) y `state` chrome.storage.session (memoria).
   const local = {};
-  let session = null;
+  const state = {};
+  let sessionKey = null; // vpSession (clave derivada) dentro de chrome.storage.session
   let alarm = null;
-  let clock = 1_700_000_000_000;
+  let clock = 1_700_000_000_500;
   let id = 0;
+  const cloud = makeFakeCloud();
   const env = {
     storage: {
-      getLocal: async (k) => (k ? { [k]: local[k] } : { ...local }),
-      setLocal: async (v) => { Object.assign(local, v); },
-      removeLocal: async (keys) => { for (const k of [].concat(keys)) delete local[k]; },
-      getSession: async () => session,
-      setSession: async (d) => { session = JSON.parse(JSON.stringify(d)); },
-      clearSession: async () => { session = null; },
+      getLocal: async (k) => {
+        if (k == null) {
+          const out = {};
+          for (const [key, value] of Object.entries(state)) out[key] = clone(value);
+          for (const [key, value] of Object.entries(local)) if (!SESSION_KEYS.has(key)) out[key] = clone(value);
+          return out;
+        }
+        const names = typeof k === 'string' ? [k] : Array.isArray(k) ? k.slice() : Object.keys(k);
+        const out = {};
+        for (const name of names) {
+          if (SESSION_KEYS.has(name)) { if (name in state) out[name] = clone(state[name]); }
+          else if (name in local) out[name] = clone(local[name]);
+        }
+        return out;
+      },
+      setLocal: async (values) => {
+        for (const [key, value] of Object.entries(values || {})) {
+          if (SESSION_KEYS.has(key)) state[key] = clone(value);
+          else local[key] = clone(value);
+        }
+      },
+      removeLocal: async (keys) => {
+        for (const name of [].concat(keys)) {
+          if (SESSION_KEYS.has(name)) delete state[name];
+          else delete local[name];
+        }
+      },
+      getSession: async () => (sessionKey ? clone(sessionKey) : null),
+      setSession: async (d) => { sessionKey = clone(d); },
+      clearSession: async () => { sessionKey = null; },
     },
+    cloud,
     setAlarm: async (name, when) => { alarm = { name, when }; },
     clearAlarm: async () => { alarm = null; },
     randomId: () => `id-${++id}`,
@@ -39,9 +155,28 @@ function makeEnv() {
   };
   return {
     env,
+    cloud,
     advance: (ms) => { clock += ms; },
-    dump: () => ({ local: JSON.parse(JSON.stringify(local)), session: session && JSON.parse(JSON.stringify(session)), alarm }),
-    setLocalRaw: (v) => Object.assign(local, v),
+    dump: () => ({
+      local: clone(local),
+      state: clone(state),
+      session: sessionKey ? clone(sessionKey) : null,
+      alarm: alarm ? clone(alarm) : null,
+    }),
+    setLocalRaw: (v) => {
+      for (const [key, value] of Object.entries(v || {})) {
+        if (SESSION_KEYS.has(key)) state[key] = clone(value);
+        else local[key] = clone(value);
+      }
+    },
+    // Simula cerrar y reabrir el navegador: chrome.storage.session se vacía por completo
+    // (metadatos, bóveda en memoria y ajustes); en disco solo queda vpKeepSession.
+    restartBrowser: () => {
+      for (const k of Object.keys(state)) delete state[k];
+      sessionKey = null;
+      alarm = null;
+    },
+    setSignedIn: (v) => { cloud.signedIn = !!v; },
   };
 }
 
@@ -51,6 +186,168 @@ async function test(name, fn) {
   try { await fn(); passed++; console.log('  ✓', name); }
   catch (e) { console.error('  ✗', name); console.error(e); process.exitCode = 1; }
 }
+
+await test('la API es la fuente de verdad: bóveda, metadatos y ajustes nunca quedan en chrome.storage.local', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ title: 'Google', url: 'google.com', username: 'ada@gmail.com', password: 'Pass-Google-1!' });
+  await a.saveSettings({ autoLockMin: 7, keepSignedIn: true });
+  const local = t.dump().local;
+  assert.equal(local.vault, undefined);
+  assert.equal(local.meta, undefined);
+  assert.equal(local.settings, undefined);
+  assert.equal(local.lang, undefined);
+  assert.equal(local.welcomeSeen, undefined);
+  assert.ok(local.vpKeepSession, 'solo la sesión persistida opcional');
+  // La API tiene la bóveda cifrada y los ajustes.
+  assert.ok(t.cloud.remote.vault && t.cloud.remote.vault.data);
+  assert.equal(t.cloud.remote.settings.autoLockMin, 7);
+  assert.equal(t.cloud.remote.settings.keepSignedIn, true);
+  // El JSONB remoto no contiene secretos en claro.
+  const remoteFlat = JSON.stringify(t.cloud.remote);
+  assert.ok(!remoteFlat.includes('Pass-Google-1!'));
+  assert.ok(!remoteFlat.includes(MASTER));
+});
+
+await test('si la API falla al guardar, saveVault revierte la sesión y no deja cambios locales', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  const before = t.dump().state.vault;
+  const beforeRemote = JSON.stringify(t.cloud.remote.vault);
+  t.cloud.fail.putVault = true;
+  t.cloud.fail.patchVault = true;
+  const r = await a.saveEntry({ title: 'No guardar', url: 'x.com', username: 'u', password: 'Pass-1!' });
+  assert.equal(r.ok, false);
+  assert.equal(r.offline, true);
+  assert.deepEqual(t.dump().state.vault, before);
+  assert.equal(JSON.stringify(t.cloud.remote.vault), beforeRemote);
+  assert.equal((await a.list({})).entries.length, 0);
+  assert.equal(t.dump().local.vault, undefined);
+});
+
+await test('si la API falla al guardar ajustes o pista, no se aplican localmente', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  const s0 = await a.getSettings();
+  t.cloud.fail.putSettings = true;
+  const rs = await a.saveSettings({ autoLockMin: 3, keepSignedIn: true });
+  assert.equal(rs.ok, false);
+  assert.deepEqual(await a.getSettings(), s0);
+  assert.equal(t.dump().local.vpKeepSession, undefined);
+  t.cloud.fail.putSettings = false;
+  const h0 = await a.recoveryHint();
+  t.cloud.fail.patchVault = true;
+  t.cloud.fail.putVault = true;
+  const rh = await a.saveHint({ hint: 'nueva pista' });
+  assert.equal(rh.ok, false);
+  assert.equal((await a.recoveryHint()).hint, h0.hint);
+  assert.equal((await a.meta()).hint, h0.hint);
+});
+
+await test('clearVault borra primero en la API; si falla, conserva la bóveda', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ title: 'Google', url: 'google.com', username: 'ada@gmail.com', password: 'Pass-Google-1!' });
+  t.cloud.fail.deleteVault = { status: 500 };
+  const r = await a.clearVault();
+  assert.equal(r.ok, false);
+  assert.ok(t.cloud.remote.vault, 'sigue en la API');
+  assert.equal((await a.status()).configured, true);
+  assert.equal((await a.list({})).entries.length, 1);
+  t.cloud.fail.deleteVault = false;
+  const ok = await a.clearVault();
+  assert.equal(ok.ok, true);
+  assert.equal(t.cloud.remote.vault, null);
+  assert.equal(t.dump().state.meta, undefined);
+  assert.equal(t.dump().state.vault, undefined);
+  assert.equal(t.dump().session, null);
+  assert.equal((await a.status()).configured, false);
+});
+
+await test('pullFromCloud limpia la sesión si la bóveda se borró en la API desde otro dispositivo', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ title: 'Google', url: 'google.com', username: 'ada@gmail.com', password: 'Pass-Google-1!' });
+  t.cloud.remote.vault = null;
+  const r = await a.pullFromCloud();
+  assert.equal(r.ok, true);
+  assert.equal(r.deleted, true);
+  assert.equal(t.dump().state.meta, undefined);
+  assert.equal(t.dump().state.vault, undefined);
+  assert.equal((await a.status()).configured, false);
+  // linkCloud con la API vacía no resucita copias viejas.
+  const l = await a.linkCloud();
+  assert.equal(l.ok, true);
+  assert.equal(l.empty, true);
+  assert.equal(t.cloud.remote.vault, null);
+});
+
+await test('linkCloud en un dispositivo nuevo trae la bóveda cifrada de la API y exige la maestra', async () => {
+  const t1 = makeEnv();
+  const a1 = VP.createVaultActions(t1.env);
+  await a1.setup({ passphrase: MASTER });
+  await a1.saveEntry({ title: 'GitHub', url: 'github.com', username: 'ada', password: 'gh-pass-12345' });
+  await a1.saveSettings({ autoLockMin: 9, keepSignedIn: true });
+  const remoteVault = JSON.parse(JSON.stringify(t1.cloud.remote.vault));
+  const remoteSettings = JSON.parse(JSON.stringify(t1.cloud.remote.settings));
+
+  const t2 = makeEnv();
+  t2.cloud.remote.vault = remoteVault;
+  t2.cloud.remote.settings = remoteSettings;
+  const a2 = VP.createVaultActions(t2.env);
+  const l = await a2.linkCloud();
+  assert.equal(l.ok, true);
+  assert.equal(l.pulled, true);
+  const st = await a2.status();
+  assert.equal(st.configured, true);
+  assert.equal(st.unlocked, false);
+  assert.equal(st.keepSignedIn, true);
+  assert.equal((await a2.getSettings()).autoLockMin, 9);
+  assert.equal((await a2.unlock('incorrecta-1234')).ok, false);
+  assert.equal((await a2.unlock(MASTER)).ok, true);
+  const list = await a2.list({});
+  assert.equal(list.entries.length, 1);
+  assert.equal(list.entries[0].password, 'gh-pass-12345');
+  assert.equal(t2.dump().local.vault, undefined);
+  assert.equal(t2.dump().local.meta, undefined);
+});
+
+await test('desactivar «Mantener sesión» en la API desde otro dispositivo borra la clave persistida local', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveSettings({ keepSignedIn: true });
+  assert.ok(t.dump().local.vpKeepSession);
+  t.cloud.remote.settings.keepSignedIn = false;
+  const r = await a.pullFromCloud();
+  assert.equal(r.ok, true);
+  assert.equal(t.dump().local.vpKeepSession, undefined);
+  assert.equal((await a.getSettings()).keepSignedIn, false);
+  assert.ok(t.dump().alarm && t.dump().alarm.name === 'vp-autolock');
+});
+
+await test('logout limpia clave, metadatos y estado de sincronización en memoria y sesión', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.saveEntry({ title: 'Google', url: 'google.com', username: 'ada@gmail.com', password: 'Pass-Google-1!' });
+  await a.saveSettings({ keepSignedIn: true });
+  const r = await a.lock('logout');
+  assert.equal(r.ok, true);
+  assert.equal(t.dump().session, null);
+  assert.equal(t.dump().local.vpKeepSession, undefined);
+  assert.equal(t.dump().state.meta, undefined);
+  assert.equal(t.dump().state.vault, undefined);
+  const st = await a.status();
+  assert.equal(st.configured, false);
+  assert.equal(st.unlocked, false);
+});
+
 
 console.log('AsyncVault · lib/vault.js');
 
@@ -94,19 +391,19 @@ await test('setup crea bóveda cifrada y no guarda la maestra', async () => {
   const r = await a.setup({ name: 'Ada', email: 'ada@example.com', passphrase: MASTER, hint: 'caballo' });
   assert.equal(r.ok, true);
   const d = t.dump();
-  assert.ok(d.local.meta.salt);
+  assert.ok(d.state.meta.salt);
   // Formato v4: un JSONB con una sección por tipo y cada campo cifrado aparte.
-  assert.equal(d.local.vault.data.version, 4);
+  assert.equal(d.state.vault.data.version, 4);
   for (const section of ['passwords', 'passkeys', 'notes', 'cards', 'contacts', 'documents']) {
-    assert.deepEqual(d.local.vault.data[section], {}, `sección ${section} vacía`);
+    assert.deepEqual(d.state.vault.data[section], {}, `sección ${section} vacía`);
   }
-  assert.equal(d.local.vault.data.items, undefined);
-  assert.equal(d.local.vault.data.trash, undefined);
-  assert.ok(d.local.vault.data.folders && d.local.vault.data.folders.iv && d.local.vault.data.folders.data);
-  assert.equal(d.local.vault.blob, undefined);
+  assert.equal(d.state.vault.data.items, undefined);
+  assert.equal(d.state.vault.data.trash, undefined);
+  assert.ok(d.state.vault.data.folders && d.state.vault.data.folders.iv && d.state.vault.data.folders.data);
+  assert.equal(d.state.vault.blob, undefined);
   const flat = JSON.stringify(d.local);
   assert.ok(!flat.includes(MASTER), 'la maestra no debe aparecer en storage');
-  assert.ok(d.local.meta.iterations >= 300000);
+  assert.ok(d.state.meta.iterations >= 300000);
   assert.ok(d.alarm && d.alarm.name === 'vp-autolock');
   const st1 = await a.status();
   assert.equal(st1.unlocked, true);
@@ -434,7 +731,7 @@ await test('JSONB v4: cada campo se cifra por separado con su propio IV y AAD', 
   const a = VP.createVaultActions(t.env);
   await a.setup({ passphrase: MASTER });
   const r = await a.saveEntry({ title: 'Banco', url: 'https://banco.cl', username: 'ada', password: 'SuperSecreto-123' });
-  const raw = t.dump().local.vault;
+  const raw = t.dump().state.vault;
   assert.equal(raw.data.version, 4);
   assert.ok(raw.data.passwords[r.entry.id], 'la contraseña vive en la sección passwords');
   assert.equal(raw.data.items, undefined);
@@ -449,7 +746,7 @@ await test('JSONB v4: cada campo se cifra por separado con su propio IV y AAD', 
   const flat = JSON.stringify(raw);
   for (const secret of ['Banco', 'banco.cl', 'SuperSecreto-123', 'ada']) assert.ok(!flat.includes(secret), `sin texto plano: ${secret}`);
   // Se puede descifrar cada campo con su AAD de bóveda/colección/id/campo.
-  const key = await VPCrypto.deriveKey(MASTER, t.dump().local.meta.salt, t.dump().local.meta.iterations);
+  const key = await VPCrypto.deriveKey(MASTER, t.dump().state.meta.salt, t.dump().state.meta.iterations);
   const title = await VPCrypto.decrypt(fields.title, key, `vaultpass:vault:v1:v4:${raw.id}:passwords:${r.entry.id}:title`);
   assert.equal(title, 'Banco');
   const password = await VPCrypto.decrypt(fields.password, key, `vaultpass:vault:v1:v4:${raw.id}:passwords:${r.entry.id}:password`);
@@ -466,11 +763,11 @@ await test('editar un solo campo conserva los cifrados de los demás y anota sol
   await a.setup({ passphrase: MASTER });
   const r = await a.saveEntry({ title: 'Correo', url: 'https://correo.cl', username: 'ada', password: 'Clave-Original-1' });
   const id = r.entry.id;
-  const before = t.dump().local.vault.data.passwords[id].f;
+  const before = t.dump().state.vault.data.passwords[id].f;
   // Cambiar solo favorite (más updatedAt que siempre se actualiza).
   t.advance(1000);
   await a.updateMeta({ id, favorite: true });
-  let raw = t.dump().local.vault;
+  let raw = t.dump().state.vault;
   let after = raw.data.passwords[id].f;
   assert.deepEqual(after.title, before.title);
   assert.deepEqual(after.username, before.username);
@@ -478,22 +775,26 @@ await test('editar un solo campo conserva los cifrados de los demás y anota sol
   assert.deepEqual(after.url, before.url);
   assert.ok(after.favorite && after.favorite.data !== before.favorite);
   assert.notDeepEqual(after.updatedAt, before.updatedAt);
-  assert.ok(raw.pending && raw.pending.patches.length >= 1, 'hay parches parciales pendientes');
-  const paths = raw.pending.patches.map((p) => p.path.join('.'));
+  // El parche parcial se envía a la API y solo toca el campo modificado.
+  const lastPatch = t.cloud.patches[t.cloud.patches.length - 1];
+  assert.ok(lastPatch && lastPatch.patches.length >= 1, JSON.stringify(lastPatch));
+  const paths = lastPatch.patches.map((p) => p.path.join('.'));
   assert.ok(paths.includes(`passwords.${id}.f.favorite`), JSON.stringify(paths));
   assert.ok(!paths.includes(`passwords.${id}.f.title`), JSON.stringify(paths));
   assert.ok(!paths.includes(`passwords.${id}.f.password`), JSON.stringify(paths));
+  assert.ok(!paths.includes(`passwords.${id}.f.username`), JSON.stringify(paths));
   // Cambiar solo la contraseña: url/title/username conservan exactamente su cifrado.
   const prevCipher = raw.data.passwords[id].f;
   t.advance(1000);
   await a.saveEntry({ id, password: 'Clave-Nueva-2' });
-  raw = t.dump().local.vault;
+  raw = t.dump().state.vault;
   after = raw.data.passwords[id].f;
   assert.deepEqual(after.title, prevCipher.title);
   assert.deepEqual(after.username, prevCipher.username);
   assert.deepEqual(after.url, prevCipher.url);
   assert.notDeepEqual(after.password, prevCipher.password);
-  const paths2 = raw.pending.patches.slice(raw.pending.patches.length - 2).map((p) => p.path.join('.'));
+  const lastPatch2 = t.cloud.patches[t.cloud.patches.length - 1];
+  const paths2 = lastPatch2.patches.map((p) => p.path.join('.'));
   assert.ok(paths2.includes(`passwords.${id}.f.password`), JSON.stringify(paths2));
   assert.ok(!paths2.includes(`passwords.${id}.f.title`), JSON.stringify(paths2));
   assert.equal((await a.detail({ id })).entry.password, 'Clave-Nueva-2');
@@ -510,7 +811,7 @@ await test('JSONB v4: cada tipo tiene su propia sección, sin campos derivados y
   const contact = await a.saveEntry({ type: 'contact', title: 'Contacto', contactName: 'Ada', email: 'ada@example.com' });
   const doc = await a.saveEntry({ type: 'document', title: 'Documento', fileName: 'nota.txt', fileData: 'data:text/plain;base64,' + Buffer.from('hola').toString('base64') });
   for (const r of [pw, note, card, passkey, contact, doc]) assert.equal(r.ok, true, JSON.stringify(r));
-  const data = t.dump().local.vault.data;
+  const data = t.dump().state.vault.data;
   assert.equal(data.version, 4);
   assert.ok(data.passwords[pw.entry.id] && !data.notes[pw.entry.id] && !data.cards[pw.entry.id]);
   assert.ok(data.notes[note.entry.id] && !data.passwords[note.entry.id]);
@@ -545,13 +846,13 @@ await test('JSONB v4: cada tipo tiene su propia sección, sin campos derivados y
   assert.equal(detailDoc.mimeType, 'text/plain');
   // Papelera: deletedAt cifrado dentro de la sección del tipo, no en data.trash.
   await a.deleteEntry({ id: note.entry.id });
-  const afterDel = t.dump().local.vault.data;
+  const afterDel = t.dump().state.vault.data;
   assert.ok(afterDel.notes[note.entry.id].f.deletedAt && afterDel.notes[note.entry.id].f.deletedAt.iv);
   assert.equal(afterDel.trash, undefined);
   assert.ok((await a.listTrash()).entries.some((e) => e.id === note.entry.id));
   // La AAD incluye la sección: no se puede reutilizar un cifrado en otra sección.
-  const key = await VPCrypto.deriveKey(MASTER, t.dump().local.meta.salt, t.dump().local.meta.iterations);
-  const id = t.dump().local.vault.id;
+  const key = await VPCrypto.deriveKey(MASTER, t.dump().state.meta.salt, t.dump().state.meta.iterations);
+  const id = t.dump().state.vault.id;
   const cipher = afterDel.passwords[pw.entry.id].f.title;
   await assert.rejects(() => VPCrypto.decrypt(cipher, key, `vaultpass:vault:v1:v4:${id}:notes:${pw.entry.id}:title`));
 });
@@ -561,7 +862,7 @@ await test('migración: una bóveda local antigua (blob v2) se convierte a JSONB
   const a = VP.createVaultActions(t.env);
   await a.setup({ passphrase: MASTER });
   const d = t.dump();
-  const meta = d.local.meta;
+  const meta = d.state.meta;
   const key = await VPCrypto.deriveKey(MASTER, meta.salt, meta.iterations);
   const legacyEntry = {
     id: 'vieja-1', type: 'password', title: 'Vieja', url: 'https://vieja.cl', host: 'vieja.cl',
@@ -576,11 +877,12 @@ await test('migración: una bóveda local antigua (blob v2) se convierte a JSONB
   assert.equal(list.entries.length, 1);
   assert.equal(list.entries[0].title, 'Vieja');
   assert.equal((await a2.detail({ id: 'vieja-1' })).entry.password, 'Clave-Vieja-9');
-  const migrated = t.dump().local.vault;
+  const migrated = t.dump().state.vault;
   assert.equal(migrated.data.version, 4);
   assert.equal(migrated.blob, undefined);
   assert.ok(migrated.data.passwords['vieja-1'].f.password.iv);
-  assert.equal(migrated.pendingFull, true, 'se subirá completa una vez migrada');
+  assert.equal(t.cloud.remote.vault.data.version, 4, 'la API recibe la bóveda migrada');
+  assert.equal(t.cloud.remote.vault.blob, '');
   assert.equal(list.stats.folders.includes('Legado'), true);
   assert.ok(!JSON.stringify(migrated).includes('Clave-Vieja-9'));
 });

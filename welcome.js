@@ -11,7 +11,7 @@
   hydrateIcons(document);
 
   const seen = () => new Promise((resolve) => {
-    try { chrome.storage.local.set({ welcomeSeen: true }, () => resolve()); } catch { resolve(); }
+    try { chrome.storage.session.set({ welcomeSeen: true }, () => resolve()); } catch { resolve(); }
   });
   const send = (message) => new Promise((resolve) => {
     try { chrome.runtime.sendMessage(message, (res) => { void chrome.runtime.lastError; resolve(res); }); } catch { resolve(null); }

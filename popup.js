@@ -82,6 +82,15 @@
     }
     const [st, settings] = await Promise.all([api({ type: 'vp:status' }), api({ type: 'vp:settings' })]);
     Object.assign(S.settings, settings || {});
+    if (st.cloud && st.cloud.signedIn && st.cloud.configured && !st.unlocked) {
+      try { await api({ type: 'vp:cloud-pull' }); } catch { /* sin red: seguimos con la sesión en memoria */ }
+      const st2 = await api({ type: 'vp:status' });
+      if (st2 && st2.ok) Object.assign(st, st2);
+      try {
+        const settings2 = await api({ type: 'vp:settings' });
+        if (settings2 && settings2.ok) Object.assign(S.settings, settings2.settings || {});
+      } catch { /* opcional */ }
+    }
     if (!st.configured) {
       S.screen = 'setup';
       S.setup = { mode: 'choose', step: 1, name: '', email: '', password: '', hint: '', error: '', notice: '', cloud: { name: '', email: '', password: '', master: '', verify: null } };
@@ -124,7 +133,7 @@
         <div class="setup-wrap content">
           <div class="brand" style="margin-bottom:18px">${MARK_SVG}<span class="brand-name">AsyncVault</span></div>
           <h1>¿Ya tienes cuenta?</h1>
-          <p class="lead">Si ya usabas AsyncVault, inicia sesión y recupera tu bóveda cifrada en este dispositivo. Si empiezas de cero, crea una cuenta nueva.</p>
+          <p class="lead">Si ya usabas AsyncVault, inicia sesión y recupera tu bóveda cifrada desde tu cuenta AsyncVault. Si empiezas de cero, crea una cuenta nueva.</p>
           <div class="setup-choice">
             <button class="setup-option" type="button" data-act="setup-choose-signin">
               <span class="setup-option-icon">${AppIcon('cloud', { size: 'nav' })}</span>
@@ -137,7 +146,6 @@
               ${AppIcon('chevronRight', { size: 'action' })}
             </button>
           </div>
-          <button class="btn btn-ghost btn-sm" type="button" data-act="setup-choose-local" style="margin-top:10px;align-self:flex-start">Usar solo en este dispositivo, sin cuenta</button>
           <div class="lock-foot"><div class="lock-tip">${AppIcon('shield', { size: 'action' })}<span>Todo se cifra con AES-256-GCM en tu dispositivo: ni el servidor ni el desarrollador pueden leer tus claves o tarjetas.</span></div></div>
         </div>
       </section>`;
@@ -248,7 +256,7 @@
                 <input class="input" name="cloud-master" type="password" autocomplete="current-password" placeholder="Tu contraseña maestra">
                 <button class="icon-btn input-reveal" type="button" data-act="toggle-setup-pw" title="Mostrar contraseña" aria-label="Mostrar contraseña">${AppIcon('eye', { size: 'action' })}</button>
               </div>
-              <span class="field-hint">Abre tu bóveda en este dispositivo; nunca se envía al servidor.</span>
+              <span class="field-hint">Se usa solo en este dispositivo para derivar la clave; nunca se envía al servidor.</span>
             </div>
             <div class="field-error" id="setup-error" role="alert">${esc(s.error)}</div>
           </form>
@@ -267,7 +275,7 @@
           <div class="setup-steps" aria-hidden="true"><span class="on"></span><span></span><span></span></div>
           <div class="brand" style="margin-bottom:18px">${MARK_SVG}<span class="brand-name">AsyncVault</span></div>
           <h1>Crea tu bóveda</h1>
-          <p class="lead">Tus contraseñas se cifran en este dispositivo y se pueden sincronizar con tu cuenta AsyncVault. La contraseña maestra nunca sale de aquí ni se puede recuperar.</p>
+          <p class="lead">Tus contraseñas se cifran en este dispositivo y se guardan en tu cuenta AsyncVault a través de su API. La contraseña maestra nunca sale de aquí ni se puede recuperar.</p>
           ${s.notice ? `<div class="setup-notice" role="status">${AppIcon('circleCheck', { size: 'action' })}<span>${esc(s.notice)}</span></div>` : ''}
           <form class="setup-form" id="setup-form" novalidate>
             <label class="field">
@@ -834,8 +842,6 @@
       if (signin) signin.addEventListener('click', () => { S.setup.mode = 'signin'; S.setup.error = ''; render(); });
       const create = app.querySelector('[data-act="setup-choose-create"]');
       if (create) create.addEventListener('click', () => { S.setup.mode = 'signup'; S.setup.step = 1; S.setup.error = ''; render(); });
-      const local = app.querySelector('[data-act="setup-choose-local"]');
-      if (local) local.addEventListener('click', () => { S.setup.mode = 'create'; S.setup.step = 1; S.setup.error = ''; S.setup.notice = ''; render(); });
       return;
     }
     const forgotBtn = app.querySelector('[data-act="setup-forgot"]');
