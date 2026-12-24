@@ -1,13 +1,13 @@
 # AsyncVault · gestor de contraseñas para Chrome
 
-Extensión de Chrome (Manifest V3) hecha en HTML, CSS y JavaScript **sin build**. Cifra tus contraseñas en el cliente y las guarda en una caché local; además puede **sincronizarlas entre dispositivos** con tu cuenta AsyncVault a través de la API que orquesta **Asyncode Hub** (Rust/axum) y su base PostgreSQL propia `AsyncVault`. Las rellena en los formularios de login y, cuando enfocas el campo de usuario o contraseña de una web, te muestra qué credenciales tienes guardadas para ese sitio.
+Extensión de Chrome (Manifest V3) hecha en HTML, CSS y JavaScript **sin build**. Cifra tus contraseñas en tu dispositivo antes de enviarlas y las guarda en tu cuenta AsyncVault a través de la API que orquesta **Asyncode Hub** (Rust/axum) y su base PostgreSQL propia `AsyncVault`, que es la única fuente de verdad. Las rellena en los formularios de login y, cuando enfocas el campo de usuario o contraseña de una web, te muestra qué credenciales tienes guardadas para ese sitio.
 
 ## Instalación
 
 1. Abre `chrome://extensions` en Chrome (o en un navegador Chromium compatible).
 2. Activa **Modo de desarrollador** (arriba a la derecha).
 3. Pulsa **Cargar descomprimida** y selecciona esta carpeta (`vaultpass/`).
-4. Se abrirá la página de bienvenida. Pulsa **Crear mi bóveda** para elegir tu contraseña maestra.
+4. Se abrirá la página de bienvenida. Pulsa **Crear mi bóveda**, crea tu cuenta AsyncVault, verifica el código de 6 dígitos y elige tu contraseña maestra.
 
 Al instalar se muestra un resumen de privacidad: tus contraseñas y tarjetas se cifran en tu dispositivo y solo tú puedes leerlas; ni el servidor ni el desarrollador pueden descifrarlas. La pantalla de bloqueo incluye «¿Quién puede ver mis claves y tarjetas?» y la bóveda un nuevo apartado **Seguridad** (también accesible en `panel.html#security`).
 
@@ -29,7 +29,7 @@ Se abre desde el icono de la extensión → **Gestionar**, o desde el botón **A
 - **Actividad**: últimos usos y copias.
 - **Seguridad y privacidad**: centro de transparencia con el modelo de cifrado, quién ve cada dato (dispositivo, servidor, desarrollador, terceros), cómo comprobarlo y los límites honestos (olvido de la maestra —la recuperación de cuenta no la sustituye—, pista sin cifrar, copia en claro, dispositivo comprometido).
 - **Ajustes**: bloqueo automático (1–15 min), **Mantener sesión** (desactiva el bloqueo por inactividad y conserva la sesión al reabrir el navegador), borrado del portapapeles, pista, **sincronización AsyncVault** (URL del servidor, crear cuenta/iniciar sesión, sincronizar ahora, cerrar sesión), exportar/importar JSON y CSV, importar desde Chrome, borrar la bóveda.
-- **Cuenta AsyncVault y verificación por código**: al elegir **Crear cuenta nueva** (popup o panel) se pide nombre, correo y contraseña de la cuenta, se envía un código de 6 dígitos al correo y se verifica con una animación de casillas antes de crear la bóveda; **Ya tengo cuenta** hace login y pide el mismo código. La bóveda solo local sigue disponible como opción secundaria («Usar solo en este dispositivo, sin cuenta»). El código se guarda hasheado, vence a los 15 minutos y admite 5 intentos; los mensajes distinguen código incorrecto, vencido, ya usado, demasiados intentos y error de red, y la animación respeta «reducir movimiento». Demo aislada en `tests/verify-demo.html`.
+- **Cuenta AsyncVault y verificación por código**: al elegir **Crear cuenta nueva** (popup o panel) se pide nombre, correo y contraseña de la cuenta, se envía un código de 6 dígitos al correo y se verifica con una animación de casillas antes de crear la bóveda; **Ya tengo cuenta** hace login y pide el mismo código. La cuenta AsyncVault es obligatoria: no existe un modo solo local. El código se guarda hasheado, vence a los 15 minutos y admite 5 intentos; los mensajes distinguen código incorrecto, vencido, ya usado, demasiados intentos y error de red, y la animación respeta «reducir movimiento». Demo aislada en `tests/verify-demo.html`.
 - **Acceso desde cualquier dispositivo y recuperación de cuenta**: la cuenta AsyncVault no está atada a un equipo: en cualquier navegador se inicia sesión con correo, contraseña de la cuenta y contraseña maestra (más el código de 6 dígitos); la bóveda cifrada se sincroniza automáticamente y se abre directamente con la contraseña maestra, sin pasos de descarga. Cada token guarda el nombre del dispositivo. Si olvidas la contraseña de la **cuenta**, «¿Olvidaste tu contraseña de la cuenta?» (login del panel, popup o ajustes) pide el correo y envía por Resend una **clave provisoria** legible que permite iniciar sesión; al entrar con ella se pide cambiarla por una propia en Ajustes → Sincronización. La recuperación nunca toca la contraseña maestra ni permite al servidor descifrar la bóveda: la clave provisoria solo da acceso a la cuenta, y las sesiones anteriores se cierran al recuperar.
 
 ### Tipos de elemento
@@ -68,20 +68,20 @@ Al enfocar el campo de **usuario o contraseña** de un formulario de login:
 
 ### Bloqueo
 - La bóveda se bloquea al pulsar **Bloquear** en el panel/popup, al vencer el **bloqueo automático** por inactividad o al reiniciar el navegador (la sesión no sobrevive al cierre).
-- La opción **Mantener sesión** (en Ajustes o en la pantalla de desbloqueo) evita el bloqueo por inactividad y conserva la sesión al reabrir el navegador al día siguiente. La clave de sesión queda guardada en `chrome.storage.local` de ese dispositivo (`vpKeepSession`) y se borra al pulsar **Bloquear**, al desactivar la opción o al borrar la bóveda; úsala solo en un equipo de confianza.
+- La opción **Mantener sesión** (en Ajustes o en la pantalla de desbloqueo) evita el bloqueo por inactividad y conserva la sesión al reabrir el navegador al día siguiente. Solo entonces quedan en `chrome.storage.local` de ese dispositivo la sesión de cuenta (`vpCloud`) y la clave derivada (`vpKeepSession`, nunca la bóveda); se borran al pulsar **Bloquear**, al desactivar la opción, al cerrar sesión o al borrar la bóveda. Sin esa opción no queda nada en disco: todo vive en `chrome.storage.session`. Úsala solo en un equipo de confianza.
 - Tras 5 intentos fallidos seguidos de contraseña maestra se aplica una pausa de 30 s; durante la pausa no entra ni la contraseña correcta.
 
 ## Seguridad
 
 - **Cifrado**: AES-256-GCM con clave derivada de la contraseña maestra mediante PBKDF2-SHA256 (310 000 iteraciones) y sal aleatoria de 16 bytes. Todo con WebCrypto.
-- **Almacenamiento local y sincronización**: la bóveda cifrada vive en `chrome.storage.local` como caché; si inicias sesión en AsyncVault, el servidor es la fuente principal entre dispositivos. La sesión desbloqueada (clave derivada, extraíble) vive en memoria y en `chrome.storage.session`, que el navegador no persiste en disco y limpia al cerrarse. Solo si se activa **Mantener sesión** se conserva también en `chrome.storage.local` (`vpKeepSession`) en este dispositivo; la contraseña maestra nunca se guarda.
+- **Almacenamiento y API**: la API de AsyncVault es la única fuente de verdad y almacenamiento de la bóveda cifrada. La bóveda, sus metadatos, los ajustes y el idioma viven únicamente en `chrome.storage.session` (memoria del navegador, nunca en disco) y se descargan de la API al iniciar sesión; cada cambio se guarda primero en la API. En disco no queda nada por defecto; únicamente si el usuario activa **Mantener sesión** se conservan en `chrome.storage.local` la sesión de cuenta (`vpCloud`) y la clave derivada (`vpKeepSession`), que se borran al bloquear, desactivar la opción, cerrar sesión o borrar la bóveda. La contraseña maestra nunca se guarda. Sin conexión no se puede abrir la bóveda ni guardar cambios.
 - **Qué ve el servidor AsyncVault**: el JSONB v4 con **cada campo cifrado por separado** (AES-256-GCM con AAD por bóveda/sección/id/campo), la sal, el verificador, la pista y metadatos no sensibles (nombre, contador, `updated_at`). Cada tipo de elemento tiene su propia sección (`passwords`, `passkeys`, `notes`, `cards`, `contacts`, `documents`) y `folders`; así un cambio en un tipo nunca pisa a otro. `type`, `cardBrand`, `mimeType` y `fileSize` son derivados y no se guardan; `deletedAt` es un campo cifrado dentro de la sección de cada elemento. Ni la contraseña maestra ni los datos en claro viajan a la API. La contraseña de la **cuenta** (login de la API, distinta de la maestra) se guarda como hash bcrypt en la base `AsyncVault`, junto con `password_provisional`.
 - **Privacidad por diseño**: no hay analítica, publicidad ni rastreadores de terceros; las fuentes, iconos y estilos van incluidos en la extensión y no se carga código remoto. Quien administra el servidor solo puede ver un bloque cifrado ilegible. Instala siempre la versión oficial: una extensión modificada o un dispositivo desbloqueado/infectado puede exponer lo que muestre. El código de la extensión no va ofuscado para que cualquiera pueda revisarlo.
 - **API**: `POST /api/vault/auth/register|register/verify|login|login/verify|recover|password|logout`, `GET /api/vault/auth/me`, `GET|PUT|PATCH|DELETE /api/vault/vault`, `PATCH /api/vault/vault/settings`, `GET /api/vault/health`. El `PATCH /api/vault/vault` aplica solo rutas `[sección, id, f, campo]` (o `folders`) con `jsonb_set`/`#-` atómicos, valida que todo valor sea un cifrado `{iv,data}` y admite `base_updated_at` optimista (`409` → el cliente fusiona y reintenta). El servidor acepta bóvedas v3 mientras los dispositivos antiguos se migran solos a v4. CORS de `/api/vault/*` solo acepta los orígenes web permitidos y los ids de extensión de `ASYNCVAULT_EXTENSION_IDS`.
 - **Integridad**: el blob cifrado se autentica con AAD que incluye el identificador de la bóveda; mover el blob a otra instalación no sirve para descifrarlo. La contraseña maestra se verifica con un verificador cifrado con IV aleatorio.
 - **Aislamiento del contenido**: la tarjeta se renderiza en un Shadow DOM propio con estilos en línea en la raíz, para que las páginas no puedan alterarla ni leer sus estilos. Las sugerencias de correos (`vp:known-emails`) y de credenciales guardadas para un alta (`vp:saved-credentials`) solo devuelven resúmenes sin contraseña; la contraseña solo se descifra y se envía cuando el usuario pulsa **Rellenar** o **Usar** sobre una credencial guardada.
 - **Tipos y papelera**: cada tipo vive en su propia sección cifrada del JSONB v4 (la sección determina el tipo) y la papelera se marca con el campo cifrado `deletedAt` dentro de esa misma sección; la API no ve tipos ni secretos en claro. Las vistas de lista y papelera usan resúmenes sin secretos (`listTrash` nunca devuelve números de tarjeta, CVV, contraseñas ni archivos).
-- **Permisos**: `storage` y `unlimitedStorage` (bóveda cifrada y ajustes locales), `tabs` (pestaña activa para rellenar), `alarms` (bloqueo automático) y `clipboardRead` (solo para vaciar el portapapeles tras copiar una contraseña; nunca se envía); `host_permissions` solo para el Hub (`https://hub.asyncode.cl/*`). El content script solo se inyecta en `http://` y `https://` para detectar y rellenar formularios de acceso cuando el usuario lo pide. Para probar sincronización contra un Hub local en desarrollo hay que añadir temporalmente `http://127.0.0.1:8080/*` a `host_permissions`.
+- **Permisos**: `storage` (sesión de cuenta y, si se activa «Mantener sesión», la clave derivada de la sesión; el resto vive en memoria de sesión), `unlimitedStorage` (documentos cifrados adjuntos), `tabs` (pestaña activa para rellenar), `alarms` (bloqueo automático) y `clipboardRead` (solo para vaciar el portapapeles tras copiar una contraseña; nunca se envía); `host_permissions` solo para el Hub (`https://hub.asyncode.cl/*`). El content script solo se inyecta en `http://` y `https://` para detectar y rellenar formularios de acceso cuando el usuario lo pide. Para probar sincronización contra un Hub local en desarrollo hay que añadir temporalmente `http://127.0.0.1:8080/*` a `host_permissions`.
 - **Chrome Web Store**: la política de privacidad pública está en `https://hub.asyncode.cl/asyncvault/privacidad`. Los textos para el panel de la tienda y las capturas (1280×800) están en `store/` (excluida del sello y del ZIP).
 - **Copia de seguridad**: exportar JSON/CSV descarga las contraseñas **en claro**; guárdala en un lugar seguro y bórrala al terminar.
 
@@ -90,7 +90,7 @@ Al enfocar el campo de **usuario o contraseña** de un formulario de login:
 - Solo se rellena el formulario principal de la página (`all_frames: false`), no iframes de otros dominios.
 - Extensiones cargadas descomprimidas no se actualizan solas; hay que recargarlas desde `chrome://extensions`.
 - La importación de CSV espera columnas tipo `name,url,username,password` (se reconocen también cabeceras en español habituales); para formatos de otros gestores conviene exportar su JSON.
-- La sincronización entre dispositivos requiere una cuenta AsyncVault y conexión con el servidor; sin sesión o sin red la bóveda sigue funcionando en modo local. No hay compartición de bóvedas.
+- AsyncVault requiere una cuenta y conexión con la API para abrir la bóveda o guardar cambios; no hay modo local ni funcionamiento sin conexión. No hay compartición de bóvedas.
 
 ## Iconografía
 
@@ -160,16 +160,14 @@ El sello es un mecanismo de **integridad verificable**, no una firma digital ni 
 # papelera/restauración/purga a 30 días, carpetas, import/export v2, reglas de contraseña y sello de integridad…
 node tests/vault.test.mjs
 
-# E2E (28 pasos en modo local): carga la extensión en Chromium, crea la bóveda, guarda y rellena
-# en una página real, popup, panel, bloqueo, tipos de elemento, carpetas, papelera, centro de seguridad, sello de integridad/página de transparencia y desbloqueo.
+# E2E (33 pasos): carga la extensión en Chromium contra una API AsyncVault simulada local,
+# crea la cuenta y la bóveda, guarda y rellena en una página real, popup, panel, bloqueo,
+# sincronización/logout/login, tipos de elemento, carpetas, papelera, i18n, centro de
+# seguridad, sello de integridad/página de transparencia y desbloqueo.
 # Capturas en tests/shots/.
 node tests/e2e.mjs
 
-# E2E con sincronización real (30 pasos): añade crear cuenta AsyncVault, subir el blob cifrado y
-# volver a iniciar sesión. Necesita la API y PostgreSQL con la base de datos de Asyncode Hub.
-ASYNCVAULT_TEST_URL=http://127.0.0.1:18081 node tests/e2e.mjs
-
-# Integración directa extensión ↔ API (8 pruebas, sin navegador)
+# Integración directa extensión ↔ API real o de staging (requiere la API y PostgreSQL del Hub)
 ASYNCVAULT_TEST_URL=http://127.0.0.1:18081 node tests/cloud.test.mjs
 ```
 

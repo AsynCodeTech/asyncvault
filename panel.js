@@ -104,7 +104,7 @@
     const [st, settings] = await Promise.all([api({ type: 'vp:status' }), api({ type: 'vp:settings' }), loadCloud()]);
     if (settings && settings.ok) S.settings = settings.settings;
     // Si hay sesión de cuenta AsyncVault, la nube es la fuente principal: traemos
-    // cambios antes de decidir si hay que crear o desbloquear la bóveda local.
+    // cambios antes de decidir si hay que crear o desbloquear la bóveda de la sesión.
     if (S.cloud.signedIn && S.cloud.configured && !st.unlocked) {
       try { await api({ type: 'vp:cloud-pull' }); } catch { /* sin red: seguimos con el estado en memoria */ }
       const st2 = await api({ type: 'vp:status' });
@@ -140,12 +140,7 @@
     if (hash.entry) { S.view = 'passwords'; render(); openDetail(hash.entry); return; }
     if (hash.view === 'new') {
       S.view = 'passwords'; await refresh(); render();
-      let draft = null;
-      try { const raw = sessionStorage.getItem('vpDraftEntry'); if (raw) { const d = JSON.parse(raw); if (d && d.payload && Date.now() - (d.ts || 0) < 300000) draft = d.payload; sessionStorage.removeItem('vpDraftEntry'); } } catch { /* sin sessionStorage */ }
-      if (draft && (draft.type || 'password') === (hash.type || 'password')) {
-        if (draft.host) draft.host = draft.host;
-        openEditor(Object.assign({}, draft, { id: null }));
-      } else openNewChooser(hash.type || 'password');
+      openNewChooser(hash.type || 'password');
       return;
     }
     if (hash.view && ['home', 'passwords', 'generator', 'settings', 'history', 'trash', 'folder', 'security'].includes(hash.view)) S.view = hash.view;
@@ -1002,7 +997,7 @@
             <div class="card-pad" style="display:flex;flex-direction:column;gap:11px;padding-top:8px">
               <div class="row" style="align-items:flex-start"><span class="q-ic" style="width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:var(--blue-50);color:var(--blue);flex:none">${AppIcon('textCursorInput', { size: 'heading' })}</span><p style="color:var(--muted);font-size:13px;line-height:1.5">Entra en una web con inicio de sesión y pulsa en el campo de usuario o contraseña: AsyncVault te dice qué contraseña tienes guardada para ese sitio y la rellena por ti.</p></div>
               <div class="row" style="align-items:flex-start"><span class="q-ic" style="width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:var(--mint-50);color:var(--mint-700);flex:none">${AppIcon('shieldCheck', { size: 'heading' })}</span><p style="color:var(--muted);font-size:13px;line-height:1.5">Guarda contraseñas, passkeys, notas seguras, tarjetas, contactos y documentos. Los elementos que elimines quedan en la papelera 30 días.</p></div>
-              <div class="row" style="align-items:flex-start"><span class="q-ic" style="width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:#EEEAFE;color:var(--violet);flex:none">${AppIcon('lockKeyhole', { size: 'heading' })}</span><p style="color:var(--muted);font-size:13px;line-height:1.5">Todo se cifra con AES-256 en tu equipo. La copia cifrada se guarda en tu cuenta AsyncVault y se sincroniza entre dispositivos.</p></div>
+              <div class="row" style="align-items:flex-start"><span class="q-ic" style="width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:#EEEAFE;color:var(--violet);flex:none">${AppIcon('lockKeyhole', { size: 'heading' })}</span><p style="color:var(--muted);font-size:13px;line-height:1.5">Todo se cifra con AES-256-GCM en tu dispositivo antes de enviarse. La copia cifrada se guarda en tu cuenta AsyncVault a través de su API y se sincroniza entre dispositivos.</p></div>
             </div>
           </section>
         </div>
@@ -1309,7 +1304,7 @@
               <div class="row" style="gap:8px"><button class="btn btn-primary" data-act="cloud-verify">${AppIcon('shieldCheck', { size: 'action' })} Verificar</button><button class="btn btn-outline" data-act="cloud-resend">Reenviar código</button><button class="btn btn-ghost" data-act="cloud-verify-cancel">Cancelar</button></div>
             </div>
           </div>` : `<div class="kv-row">
-            <div class="k"><label>Cuenta AsyncVault</label><small>Crea una cuenta o inicia sesión para sincronizar entre dispositivos. Te enviaremos un código de 6 dígitos al correo para verificarlo. Usa una contraseña de cuenta distinta de la maestra.</small></div>
+            <div class="k"><label>Cuenta AsyncVault</label><small>Inicia sesión o crea tu cuenta AsyncVault para acceder a tu bóveda cifrada desde cualquier dispositivo. Te enviaremos un código de 6 dígitos al correo para verificarlo. Usa una contraseña de cuenta distinta de la maestra.</small></div>
             <div class="v" style="max-width:360px;flex-direction:column;align-items:stretch">
               ${cl.recoverMsg ? `<div class="setup-notice" role="status">${AppIcon('circleCheck', { size: 'action' })}<span>${esc(cl.recoverMsg)} Revisa tu correo e inicia sesión con la clave provisoria.</span></div>` : ''}
               ${cl.recoverDev ? `<div class="setup-notice" role="status">${AppIcon('info', { size: 'action' })}<span>Modo desarrollo: clave provisoria <strong>${esc(cl.recoverDev)}</strong></span></div>` : ''}
@@ -1346,7 +1341,7 @@
             <div class="v"><button class="btn btn-outline" data-act="nav" data-view="security">${AppIcon('shieldCheck', { size: 'action' })} Centro de seguridad</button></div>
           </div>
           <div class="kv-row">
-            <div class="k"><label for="set-keep-session">Mantener sesión</label><small>Si está activo, la bóveda no se bloquea por inactividad ni al reabrir el navegador al día siguiente. La clave de sesión derivada se conserva en el almacenamiento local de este dispositivo; úsalo solo en un equipo de confianza.</small></div>
+            <div class="k"><label for="set-keep-session">Mantener sesión</label><small>Si está activo, la bóveda no se bloquea por inactividad ni al reabrir el navegador al día siguiente. Solo se conservan en el almacenamiento local de este dispositivo la sesión de tu cuenta y la clave derivada (nunca la bóveda); úsalo solo en un equipo de confianza.</small></div>
             <div class="v"><label class="toggle-row" style="width:100%;max-width:280px" title="Mantener la bóveda desbloqueada"><span>Mantener sesión iniciada</span><input class="toggle" id="set-keep-session" type="checkbox" ${st.keepSignedIn ? 'checked' : ''}></label></div>
           </div>
           <div class="kv-row">
@@ -1394,7 +1389,7 @@
       </section>
       <section class="card settings-card danger-zone">
         <div class="card-head" style="padding-left:0;padding-right:0"><h2>Zona de riesgo</h2></div>
-        <div class="danger-row"><div><strong>Borrar todas las contraseñas</strong><p>Elimina la bóveda cifrada de tu cuenta en el servidor AsyncVault y borra la sesión local. No se puede deshacer.</p></div><button class="btn btn-danger-soft" data-act="wipe">${AppIcon('trash2', { size: 'action' })} Borrar bóveda</button></div>
+        <div class="danger-row"><div><strong>Borrar todas las contraseñas</strong><p>Elimina la bóveda cifrada de tu cuenta en la API de AsyncVault y borra su copia en memoria de este dispositivo. No se puede deshacer.</p></div><button class="btn btn-danger-soft" data-act="wipe">${AppIcon('trash2', { size: 'action' })} Borrar bóveda</button></div>
       </section>
     </div>`;
   }
@@ -1520,7 +1515,7 @@
         <div class="grow">
           <span class="sec-kicker">Privacidad por diseño</span>
           <h2>Tus claves y tarjetas son solo tuyas.</h2>
-          <p>AsyncVault cifra todo en tu dispositivo antes de guardarlo. Tu contraseña maestra no se envía ni se guarda en ningún servidor: sin ella, la bóveda es un bloque de datos ilegible para cualquier persona, incluido el desarrollador.</p>
+          <p>AsyncVault cifra todo en tu dispositivo antes de enviarlo a tu cuenta AsyncVault. Tu contraseña maestra no se envía ni se guarda en ningún servidor: sin ella, la bóveda es un bloque de datos ilegible para cualquier persona, incluido el desarrollador.</p>
           <div class="sec-pills">
             <span class="chip mint">${AppIcon('lockKeyhole', { size: 'action' })} AES-256-GCM</span>
             <span class="chip">${AppIcon('fingerprint', { size: 'action' })} PBKDF2-SHA256 · 310 000</span>
@@ -1535,13 +1530,13 @@
       <div class="sec-grid">
         <section class="card sec-card">
           <span class="sec-ic blue">${AppIcon('lockKeyhole', { size: 'heading' })}</span>
-          <h3>Cifrado en tu equipo</h3>
-          <p>Contraseñas, tarjetas, notas seguras, contactos, passkeys, documentos, carpetas y la papelera se cifran con <b>AES-256-GCM</b> antes de salir de memoria. La clave se deriva de tu contraseña maestra con <b>PBKDF2-SHA256</b> (310 000 iteraciones y sal aleatoria) y cada guardado usa un IV nuevo; el contenido va autenticado para detectar manipulaciones.</p>
+          <h3>Cifrado en tu dispositivo</h3>
+          <p>Contraseñas, tarjetas, notas seguras, contactos, passkeys, documentos, carpetas y la papelera se cifran con <b>AES-256-GCM</b> en tu dispositivo antes de enviarse a la API. La clave se deriva de tu contraseña maestra con <b>PBKDF2-SHA256</b> (310 000 iteraciones y sal aleatoria) y cada guardado usa un IV nuevo; el contenido va autenticado para detectar manipulaciones.</p>
         </section>
         <section class="card sec-card">
           <span class="sec-ic mint">${AppIcon('keyRound', { size: 'heading' })}</span>
           <h3>Tu contraseña maestra nunca viaja</h3>
-          <p>Tu contraseña maestra no se escribe en disco ni se envía al servidor. La bóveda se trae cifrada desde la API y solo se descifra en memoria mientras está desbloqueada. Si activas <b>Mantener sesión</b>, solo la clave de sesión derivada queda en el almacenamiento local de este dispositivo (protegida por tu usuario del sistema) y se borra al pulsar <b>Bloquear</b>, al desactivar la opción o al borrar la bóveda. Úsala solo en equipos de confianza.</p>
+          <p>Tu contraseña maestra no se escribe en disco ni se envía al servidor. La bóveda se trae cifrada desde la API y solo se descifra en memoria mientras está desbloqueada; no se guarda ninguna copia de la bóveda en el dispositivo. Si activas <b>Mantener sesión</b>, solo quedan en el almacenamiento local de este dispositivo la sesión de tu cuenta y la clave derivada (nunca la bóveda), y se borran al pulsar <b>Bloquear</b>, al desactivar la opción o al cerrar sesión. Úsalo solo en equipos de confianza.</p>
         </section>
         <section class="card sec-card">
           <span class="sec-ic violet">${AppIcon('eyeOff', { size: 'heading' })}</span>
@@ -1559,7 +1554,7 @@
         <div class="card-head" style="padding-left:0;padding-right:0"><h2>Qué ve cada parte</h2><span class="chip ${signedIn ? 'blue' : ''}">${AppIcon('cloud', { size: 'action' })} ${signedIn ? 'API AsyncVault activa' : 'Sin sesión de cuenta'}</span></div>
         <div class="sec-vis-row">
           <div class="sec-vis-who">Tu dispositivo<span>Único lugar donde se descifra</span></div>
-          <div class="sec-vis-what">Mientras la bóveda está desbloqueada puedes ver tus datos. Al bloquearla, la clave de descifrado sale de memoria. La copia de trabajo vive solo en la memoria de sesión del navegador (<code>chrome.storage.session</code>) y se sincroniza con la API.</div>
+          <div class="sec-vis-what">Mientras la bóveda está desbloqueada puedes ver tus datos. Al bloquearla, la clave de descifrado sale de memoria. La copia de trabajo vive solo en la memoria de sesión del navegador (<code>chrome.storage.session</code>), nunca en disco, y se sincroniza con la API.</div>
         </div>
         <div class="sec-vis-row">
           <div class="sec-vis-who">Servidor AsyncVault<span>Siempre (API de tu cuenta)</span></div>
@@ -1579,7 +1574,7 @@
         <section class="card sec-card">
           <div class="card-head" style="padding-left:0;padding-right:0"><h2>Cómo puedes comprobarlo</h2></div>
           <ul class="sec-list">
-            <li><b>Sin bóveda en disco:</b> la bóveda cifrada se trae de la API y solo vive en la memoria de sesión mientras el navegador está abierto; en disco únicamente queda la sesión de tu cuenta y, si lo activas, la clave de «Mantener sesión».</li>
+            <li><b>Sin bóveda en disco:</b> la bóveda cifrada se trae de la API y solo vive en la memoria de sesión mientras el navegador está abierto; en disco únicamente quedan la sesión de tu cuenta y la clave derivada si activas «Mantener sesión»; si no, nada.</li>
             <li><b>Abre DevTools → Red</b> al desbloquear o guardar: no sale ningún dato en claro; solo viaja el bloque cifrado.</li>
             <li><b>Permisos acotados:</b> en <code>chrome://extensions</code> solo verás <code>storage</code>, <code>unlimitedStorage</code>, <code>tabs</code>, <code>alarms</code>, <code>clipboardRead</code> y acceso a <code>https://hub.asyncode.cl</code>.</li>
             <li><b>Código legible:</b> la extensión se distribuye sin ofuscar y no carga código remoto; puedes revisar sus archivos.</li>
@@ -2178,7 +2173,7 @@
     dlg.innerHTML = `
       <form class="dlg-body" id="entry-form" novalidate>
         <div class="dlg-head">
-          <div><div class="dlg-title">${isEdit ? 'Editar ' : 'Nuevo '}${esc(info.label.toLowerCase())}</div><p class="dlg-text" style="margin-top:3px">${isEdit ? 'Los cambios se guardan cifrados al instante.' : 'Se cifra con tu contraseña maestra antes de guardarla.'}</p></div>
+          <div><div class="dlg-title">${isEdit ? 'Editar ' : 'Nuevo '}${esc(info.label.toLowerCase())}</div><p class="dlg-text" style="margin-top:3px">${isEdit ? 'Los cambios se guardan cifrados al instante.' : 'Se cifra con tu contraseña maestra en tu dispositivo antes de enviarla a tu cuenta.'}</p></div>
           <button class="icon-btn dlg-close" type="button" data-act="close" title="Cerrar" aria-label="Cerrar">${AppIcon('x', { size: 'action' })}</button>
         </div>
         <div style="display:flex;flex-direction:column;gap:12px">
@@ -2683,7 +2678,7 @@
       case 'export': await doExport(); break;
       case 'open-import': pickImportFile(); break;
       case 'wipe': {
-        const ok = await confirmDialog({ title: '¿Borrar toda la bóveda?', text: 'Se eliminarán todas tus contraseñas de tu cuenta AsyncVault y de este dispositivo. Si no tienes una copia, no hay vuelta atrás.', confirmLabel: 'Borrar todo', danger: true, iconName: 'trash2' });
+        const ok = await confirmDialog({ title: '¿Borrar toda la bóveda?', text: 'Se eliminará la bóveda cifrada de tu cuenta AsyncVault y se borrará de la sesión en este dispositivo. Si no tienes una copia, no hay vuelta atrás.', confirmLabel: 'Borrar todo', danger: true, iconName: 'trash2' });
         if (!ok) break;
         const r = await api({ type: 'vp:clear' });
         if (r.ok) { S.entries = []; S.site = null; enterGate('choose'); toast('Bóveda borrada'); }

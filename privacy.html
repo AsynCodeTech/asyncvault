@@ -34,7 +34,7 @@
       <div class="pv-wrap pv-hero-in">
         <span class="pv-kicker" data-i18n-html="pv.kicker">Transparencia por diseño</span>
         <h1 data-i18n-html="pv.h1">Tus claves y tarjetas son solo tuyas.</h1>
-        <p class="pv-lead" data-i18n-html="pv.lead">AsyncVault cifra todo en tu dispositivo <b>antes</b> de guardarlo. Tu contraseña maestra nunca se envía ni se guarda en un servidor: sin ella, tu bóveda es un bloque ilegible para cualquiera. <b>Ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</b></p>
+        <p class="pv-lead" data-i18n-html="pv.lead">AsyncVault cifra todo en tu dispositivo <b>antes</b> de enviarlo a tu cuenta. Tu contraseña maestra nunca se envía ni se guarda en un servidor: sin ella, tu bóveda es un bloque ilegible para cualquiera. <b>Ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas o notas.</b></p>
         <div class="pv-pills" data-i18n-html="pv.pills">
           <span class="pv-pill">AES-256-GCM</span>
           <span class="pv-pill">PBKDF2-SHA256 · 310 000 iteraciones</span>
@@ -82,12 +82,12 @@
       <p class="pv-sub">Lo que hace la extensión, en cuatro ideas.</p>
       <div class="pv-grid" data-i18n-html="pv.grid">
         <article class="pv-card">
-          <h3>Cifrado en tu equipo</h3>
-          <p>Todo se cifra con <b>AES-256-GCM</b> antes de salir de memoria. La clave se deriva de tu contraseña maestra con <b>PBKDF2-SHA256</b> (310 000 iteraciones y sal aleatoria de 16 bytes), cada guardado usa un IV nuevo y el contenido va autenticado con un AAD que incluye el identificador de la bóveda.</p>
+          <h3>Cifrado en tu dispositivo</h3>
+          <p>Todo se cifra con <b>AES-256-GCM</b> en tu dispositivo antes de enviarse a la API. La clave se deriva de tu contraseña maestra con <b>PBKDF2-SHA256</b> (310 000 iteraciones y sal aleatoria de 16 bytes), cada guardado usa un IV nuevo y el contenido va autenticado con un AAD que incluye el identificador de la bóveda.</p>
         </article>
         <article class="pv-card">
           <h3>Tu contraseña maestra nunca viaja</h3>
-          <p>Tu contraseña maestra no se escribe en disco ni se envía al servidor. La bóveda se trae cifrada desde la API y solo se descifra en memoria mientras está desbloqueada. Solo si activas «Mantener sesión» la clave derivada queda en el almacenamiento local de este dispositivo, y se borra al pulsar <b>Bloquear</b>, al desactivar la opción o al borrar la bóveda.</p>
+          <p>Tu contraseña maestra no se escribe en disco ni se envía al servidor. La bóveda se trae cifrada desde la API y solo se descifra en memoria mientras está desbloqueada. No se guarda ninguna copia de la bóveda en el dispositivo. Solo si activas «Mantener sesión» la clave derivada queda en el almacenamiento local de este dispositivo, y se borra al pulsar <b>Bloquear</b>, al desactivar la opción o al borrar la bóveda.</p>
         </article>
         <article class="pv-card">
           <h3>El servidor solo guarda un bloque ilegible</h3>
@@ -142,7 +142,7 @@
       <h2>Cómo puedes comprobarlo</h2>
       <p class="pv-sub">No hace falta confiar por fe.</p>
       <ol class="pv-steps" data-i18n-html="pv.steps">
-        <li><b>Sin bóveda en disco.</b> La bóveda cifrada se trae de la API y solo vive en la memoria de sesión mientras el navegador está abierto; en disco únicamente queda la sesión de tu cuenta y, si lo activas, la clave de «Mantener sesión».</li>
+        <li><b>Sin bóveda en disco.</b> La bóveda cifrada se trae de la API y solo vive en la memoria de sesión mientras el navegador está abierto; en disco únicamente quedan la sesión de tu cuenta y la clave derivada si activas «Mantener sesión»; si no, nada.</li>
         <li><b>DevTools → Red.</b> Abre las herramientas de desarrollo mientras desbloqueas o guardas: no sale ningún dato en claro; solo viaja el bloque cifrado <code>{ iv, data }</code>.</li>
         <li><b>Permisos acotados.</b> En <code>chrome://extensions</code> verás <code>storage</code>, <code>unlimitedStorage</code>, <code>tabs</code>, <code>alarms</code>, <code>clipboardRead</code> y acceso a <code>https://hub.asyncode.cl</code>; el content script solo se ejecuta en páginas <code>http</code>/<code>https</code> para detectar formularios de acceso y rellenarlos cuando tú lo pides. El portapapeles solo se lee para vaciarlo tras copiar una contraseña; nunca se envía nada.</li>
         <li><b>Código legible y sin código remoto.</b> La extensión se distribuye sin ofuscar y todos sus archivos están dentro del paquete; puedes revisarlos o recalcular el sello por tu cuenta.</li>

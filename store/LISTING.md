@@ -21,11 +21,11 @@ Copia estos textos en la pestaña **Store listing** y en **Privacy practices** d
 ## Descripción detallada
 
 ```text
-AsyncVault es un gestor de contraseñas que cifra tu bóveda en tu propio dispositivo antes de guardarla. Tu contraseña maestra nunca se envía ni se guarda en un servidor: ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas, notas, contactos, passkeys ni documentos.
+AsyncVault es un gestor de contraseñas que cifra tu bóveda en tu propio dispositivo antes de enviarla a tu cuenta. Tu contraseña maestra nunca se envía ni se guarda en un servidor: ni el servidor ni el desarrollador pueden leer tus contraseñas, tarjetas, notas, contactos, passkeys ni documentos.
 
-CIFRADO EN TU EQUIPO
+CIFRADO EN TU DISPOSITIVO
 - Cifrado AES-256-GCM con clave derivada de tu contraseña maestra mediante PBKDF2-SHA256 (310 000 iteraciones y sal aleatoria).
-- La bóveda se guarda cifrada localmente y funciona sin conexión.
+- La bóveda se guarda cifrada en tu cuenta AsyncVault a través de su API; tu contraseña maestra nunca sale de tu dispositivo.
 - Sin analítica, sin publicidad, sin rastreadores de terceros y sin código remoto: fuentes, iconos y estilos van incluidos en la extensión.
 
 GUARDA TODO EN UN SOLO LUGAR
@@ -38,10 +38,10 @@ RELLENA TUS INICIOS DE SESIÓN
 - También sugiere correos guardados y contraseñas nuevas en formularios de registro.
 - Limpia el portapapeles tras copiar una contraseña.
 
-SINCRONIZACIÓN OPCIONAL ENTRE DISPOSITIVOS
-- Con una cuenta AsyncVault puedes sincronizar tu bóveda cifrada entre equipos.
+CUENTA Y SINCRONIZACIÓN ENTRE DISPOSITIVOS
+- Tu cuenta AsyncVault es la fuente de verdad: accede a tu bóveda cifrada desde cualquier dispositivo con la misma cuenta.
 - El servidor solo recibe bloques cifrados y metadatos mínimos; nunca tu contraseña maestra ni datos en claro.
-- Puedes usar AsyncVault sin cuenta y sin sincronización.
+- La bóveda no se guarda en disco: vive en la memoria de sesión del navegador mientras está abierta. En disco solo quedan la sesión de cuenta y la clave derivada si activas «Mantener sesión»; sin esa opción, no queda nada local.
 - Recuperación de cuenta por correo: envía una contraseña temporal de cuenta (nunca la contraseña maestra de la bóveda). Debes cambiarla al ingresar.
 
 SEGURIDAD VERIFICABLE
@@ -71,19 +71,19 @@ Las capturas están a 1280×800 (PNG), el tamaño exigido por Chrome Web Store.
 ## Privacy practices · propósito único
 
 ```text
-AsyncVault es una bóveda de contraseñas y datos sensibles que cifra todo en el dispositivo del usuario, rellena formularios de inicio de sesión cuando el usuario lo pide y, de forma opcional, sincroniza la bóveda cifrada entre dispositivos mediante una cuenta AsyncVault.
+AsyncVault es una bóveda de contraseñas y datos sensibles que cifra todo en el dispositivo del usuario, guarda la bóveda cifrada en su cuenta AsyncVault a través de la API y rellena formularios de inicio de sesión cuando el usuario lo pide.
 ```
 
 ## Privacy practices · justificación de permisos
 
 | Permiso | Justificación |
 | --- | --- |
-| `storage` | Guardar localmente la bóveda cifrada, la sesión y los ajustes del usuario. |
-| `unlimitedStorage` | La bóveda puede incluir documentos y archivos cifrados adjuntos que superan la cuota estándar de almacenamiento local. |
+| `storage` | Mantener en la memoria de sesión del navegador la sesión de cuenta, la bóveda, los ajustes y el idioma. Solo si el usuario activa «Mantener sesión» se guardan en disco la sesión de cuenta y la clave derivada (nunca la bóveda). |
+| `unlimitedStorage` | La bóveda puede incluir documentos y archivos cifrados adjuntos grandes. |
 | `tabs` | Localizar la pestaña activa para ofrecer y rellenar credenciales en el sitio actual cuando el usuario lo solicita. |
 | `alarms` | Programar el bloqueo automático de la bóveda tras inactividad. |
 | `clipboardRead` | Solo se usa para comparar el portapapeles con la contraseña recién copiada y vaciarlo tras el tiempo configurado. El contenido leído no se transmite ni se almacena. |
-| Host `https://hub.asyncode.cl/*` | Comunicación con el servicio opcional de cuenta y sincronización AsyncVault; la bóveda viaja cifrada. |
+| Host `https://hub.asyncode.cl/*` | Comunicación con la API de cuenta y almacenamiento cifrado de AsyncVault; la bóveda viaja cifrada. |
 | Content script en `http://*/*` y `https://*/*` | Detectar campos de usuario/contraseña y mostrar la tarjeta de relleno en la página. Solo rellena tras una acción del usuario. No recopila ni transmite el historial de navegación ni el contenido de las páginas. |
 
 ## Privacy practices · código remoto
@@ -94,7 +94,7 @@ AsyncVault es una bóveda de contraseñas y datos sensibles que cifra todo en el
 
 Declara en el dashboard únicamente lo que realmente se trata, sin marcar «vender» ni «fines no relacionados»:
 
-- **Información personal**: nombre y correo electrónico de la cuenta (solo si el usuario activa la sincronización).
+- **Información personal**: nombre y correo electrónico de la cuenta AsyncVault.
 - **Información de autenticación**: contraseña de cuenta (hash bcrypt en el servidor) y credenciales de la bóveda (cifradas en el cliente).
 - **Información financiera y de pago**: tarjetas que el usuario decida guardar en su bóveda (cifradas en el cliente; el servidor solo ve texto cifrado).
 - **Contenido del usuario**: notas, contactos, passkeys y documentos que el usuario guarde (cifrados en el cliente).
@@ -110,7 +110,7 @@ Certificaciones que aplican:
 ## Instrucciones para el revisor (opcional, recomendado)
 
 ```text
-AsyncVault funciona sin cuenta ni conexión: al abrir la extensión, crea una contraseña maestra y pruebe a guardar una credencial, generar una contraseña o rellenar un formulario de acceso. La sincronización con cuenta es opcional y requiere un correo propio para recibir el código de verificación. No se necesita ninguna cuenta para probar las funciones locales de la bóveda.
+AsyncVault requiere una cuenta AsyncVault: al abrir la extensión, crea una cuenta (se envía un código de 6 dígitos al correo), elige una contraseña maestra y guarda una credencial de prueba. La bóveda se guarda cifrada en la cuenta a través de la API; en el dispositivo solo queda la sesión de cuenta mientras está iniciada. Para probar el relleno, visita un formulario de inicio de sesión y usa la tarjeta de AsyncVault.
 ```
 
 Si se quiere que el revisor pruebe la sincronización, crear una cuenta de prueba en producción y añadir sus credenciales en este campo (el código de verificación se envía al correo de esa cuenta).

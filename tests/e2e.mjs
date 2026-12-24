@@ -319,8 +319,9 @@ await step('panel abre en el asistente: crear cuenta, verificar correo con códi
   const remote = mockApi.users.get(ACCOUNT_EMAIL);
   assert.ok(remote && remote.vault && remote.vault.data && remote.vault.data.version === 4, 'bóveda v4 cifrada en el mock de la API');
   const stored = await panel.evaluate(async () => ({ local: await chrome.storage.local.get(null), session: await chrome.storage.session.get(null) }));
-  assert.ok(!('vault' in stored.local) && !('meta' in stored.local) && !('settings' in stored.local), 'sin bóveda ni metadatos en disco');
-  assert.ok(stored.local.vpCloud && stored.local.vpCloud.token, 'solo la sesión de cuenta en disco');
+  assert.ok(!('vault' in stored.local) && !('meta' in stored.local) && !('settings' in stored.local) && !('lang' in stored.local), 'sin bóveda, metadatos ni ajustes en disco');
+  assert.ok(!stored.local.vpCloud && !stored.local.vpKeepSession, 'sin sesión de cuenta en disco si no se activó «Mantener sesión»');
+  assert.ok(stored.session.vpCloud && stored.session.vpCloud.token, 'sesión de cuenta solo en memoria de sesión');
   assert.ok(stored.session.vault && stored.session.meta && stored.session.settings, 'bóveda/metadatos/ajustes en memoria de sesión');
   await shot(panel, '04-panel-home-vacia');
 });
@@ -547,7 +548,7 @@ await step('popup: Inicio/lista (380×580, header 54, buscador, fila, footer 44)
   assert.ok(Math.abs(m.foot.h - 44) < 0.5, 'footer 44px: ' + m.foot.h);
   assert.equal(m.footPos, 'sticky');
   assert.ok(Math.abs(m.foot.bottom - 580) < 1, 'footer pegado al fondo');
-  assert.match(m.footText, /Cifrado en tu dispositivo/);
+  assert.match(m.footText, /Solo tú puedes leerlo/);
   assert.match(m.footText, /Gestionar/);
 });
 
@@ -1119,12 +1120,13 @@ await step('panel: «mantener sesión» desactiva el auto-bloqueo y persiste la 
   await panel.waitForSelector('#set-keep-session');
   const readState = () => panel.evaluate(async () => {
     const got = await chrome.storage.session.get(['settings']);
-    const local = await chrome.storage.local.get(['vpKeepSession']);
+    const local = await chrome.storage.local.get(['vpKeepSession', 'vpCloud']);
     const alarm = await new Promise((res) => chrome.alarms.get('vp-autolock', (a) => res(a || null)));
     const sel = document.getElementById('set-autolock');
     return {
       keep: !!(got.settings && got.settings.keepSignedIn),
       persisted: !!(local.vpKeepSession && local.vpKeepSession.keyJwk),
+      persistedCloud: !!(local.vpCloud && local.vpCloud.token),
       alarm: !!alarm,
       selectDisabled: !!(sel && sel.disabled),
     };
@@ -1136,6 +1138,7 @@ await step('panel: «mantener sesión» desactiva el auto-bloqueo y persiste la 
   const on = await readState();
   assert.equal(on.keep, true);
   assert.equal(on.persisted, true, 'la clave de sesión queda guardada en este dispositivo');
+  assert.equal(on.persistedCloud, true, 'la sesión de cuenta queda guardada solo al activar «Mantener sesión»');
   assert.equal(on.alarm, false, 'no debe haber alarma de auto-bloqueo');
   assert.equal(on.selectDisabled, true, 'el bloqueo automático se desactiva en la UI');
   await shot(panel, '14-panel-ajustes-mantener-sesion');
@@ -1206,7 +1209,7 @@ await step('AsyncVault: sincronizar y comprobar que la API guarda la bóveda cif
   assert.match(await panel.textContent('#cloud-card'), /Conectado/);
   await panel.click('[data-act="cloud-sync"]');
   await sleep(700);
-  const { vpCloud } = await panel.evaluate(() => chrome.storage.local.get('vpCloud'));
+  const { vpCloud } = await panel.evaluate(() => chrome.storage.session.get('vpCloud'));
   const res = await fetch(CLOUD_URL + '/api/vault/vault', { headers: { Authorization: 'Bearer ' + vpCloud.token, Accept: 'application/json' } });
   assert.equal(res.status, 200);
   const body = await res.json();
@@ -1221,6 +1224,7 @@ await step('AsyncVault: cerrar sesión borra memoria y volver a entrar restaura 
   await panel.waitForSelector('[data-act="gate-choose-signin"]', { timeout: 10000 });
   const afterLogout = await panel.evaluate(async () => ({ local: await chrome.storage.local.get(null), session: await chrome.storage.session.get(null) }));
   assert.ok(!afterLogout.local.vpCloud && !afterLogout.local.vpKeepSession, 'sin sesión de cuenta ni clave persistida en disco');
+  assert.ok(!afterLogout.session.vpCloud && !afterLogout.session.vpKeepSession, 'sin sesión de cuenta ni clave en memoria');
   assert.ok(!afterLogout.session.vault && !afterLogout.session.meta, 'sin bóveda ni metadatos en memoria de sesión');
   // En producción la URL por defecto es hub.asyncode.cl; en la prueba apuntamos al mock local.
   await panel.evaluate((url) => new Promise((resolve) => chrome.storage.session.set({ settings: { autoLockMin: 15, deleteAfterCopySec: 0, keepSignedIn: false, cloudUrl: url } }, resolve)), API_URL);

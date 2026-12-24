@@ -146,7 +146,7 @@
               ${AppIcon('chevronRight', { size: 'action' })}
             </button>
           </div>
-          <div class="lock-foot"><div class="lock-tip">${AppIcon('shield', { size: 'action' })}<span>Todo se cifra con AES-256-GCM en tu dispositivo: ni el servidor ni el desarrollador pueden leer tus claves o tarjetas.</span></div></div>
+          <div class="lock-foot"><div class="lock-tip">${AppIcon('shield', { size: 'action' })}<span>Todo se cifra con AES-256-GCM en tu dispositivo antes de enviarse a tu cuenta: ni el servidor ni el desarrollador pueden leer tus claves o tarjetas.</span></div></div>
         </div>
       </section>`;
     }
@@ -256,7 +256,7 @@
                 <input class="input" name="cloud-master" type="password" autocomplete="current-password" placeholder="Tu contraseña maestra">
                 <button class="icon-btn input-reveal" type="button" data-act="toggle-setup-pw" title="Mostrar contraseña" aria-label="Mostrar contraseña">${AppIcon('eye', { size: 'action' })}</button>
               </div>
-              <span class="field-hint">Se usa solo en este dispositivo para derivar la clave; nunca se envía al servidor.</span>
+              <span class="field-hint">Se usa solo aquí para derivar la clave; nunca se envía ni se guarda en el servidor.</span>
             </div>
             <div class="field-error" id="setup-error" role="alert">${esc(s.error)}</div>
           </form>
@@ -275,7 +275,7 @@
           <div class="setup-steps" aria-hidden="true"><span class="on"></span><span></span><span></span></div>
           <div class="brand" style="margin-bottom:18px">${MARK_SVG}<span class="brand-name">AsyncVault</span></div>
           <h1>Crea tu bóveda</h1>
-          <p class="lead">Tus contraseñas se cifran en este dispositivo y se guardan en tu cuenta AsyncVault a través de su API. La contraseña maestra nunca sale de aquí ni se puede recuperar.</p>
+          <p class="lead">Tus contraseñas se cifran en tu dispositivo y se guardan únicamente en tu cuenta AsyncVault a través de su API. La contraseña maestra nunca sale de aquí ni se puede recuperar.</p>
           ${s.notice ? `<div class="setup-notice" role="status">${AppIcon('circleCheck', { size: 'action' })}<span>${esc(s.notice)}</span></div>` : ''}
           <form class="setup-form" id="setup-form" novalidate>
             <label class="field">
@@ -292,7 +292,7 @@
             <button class="btn btn-ghost" type="button" data-act="setup-back">${AppIcon('arrowLeft', { size: 'action' })} Atrás</button>
             <button class="btn btn-primary" form="setup-form" type="submit">Continuar ${AppIcon('arrowRight', { size: 'action' })}</button>
           </div>
-          <div class="lock-foot"><div class="lock-tip">${AppIcon('shield', { size: 'action' })}<span>Todo se cifra con AES-256-GCM en tu dispositivo: ni el servidor ni el desarrollador pueden leer tus claves o tarjetas.</span></div></div>
+          <div class="lock-foot"><div class="lock-tip">${AppIcon('shield', { size: 'action' })}<span>Todo se cifra con AES-256-GCM en tu dispositivo antes de enviarse a tu cuenta: ni el servidor ni el desarrollador pueden leer tus claves o tarjetas.</span></div></div>
         </div>
       </section>`;
     }
@@ -613,7 +613,7 @@
         ${showIndex ? `<nav class="alpha-index" aria-label="Índice alfabético">${letters.map((l) => `<button type="button" data-act="letter-jump" data-letter="${esc(l)}" aria-label="Ir a ${esc(l)}">${esc(l)}</button>`).join('')}</nav>` : ''}
       </div>
       <footer class="vault-foot home-foot">
-        <span class="foot-secure">${AppIcon('lockKeyhole', { size: 'action' })}<span>Cifrado en tu dispositivo</span></span>
+        <span class="foot-secure">${AppIcon('lockKeyhole', { size: 'action' })}<span>Solo tú puedes leerlo</span></span>
         <button class="foot-manage" type="button" data-act="open-panel">Gestionar</button>
       </footer>
     </section>`;
@@ -1840,7 +1840,7 @@
         </div>
         <div class="sheet-scroll content">
           ${typeStrip}
-          <p class="sheet-hint">${isEdit ? 'Los cambios se guardan cifrados al instante.' : 'Se cifra con tu contraseña maestra antes de guardarla.'}</p>
+          <p class="sheet-hint">${isEdit ? 'Los cambios se guardan cifrados al instante.' : 'Se cifra con tu contraseña maestra en tu dispositivo antes de enviarla a tu cuenta.'}</p>
           ${folderList}
           ${body}
           <div class="sheet-group sheet-fav">
