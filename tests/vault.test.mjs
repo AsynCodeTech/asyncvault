@@ -13,7 +13,7 @@ const root = path.resolve(here, '..');
 globalThis.window = globalThis;
 if (!globalThis.crypto) Object.defineProperty(globalThis, 'crypto', { value: (await import('node:crypto')).webcrypto });
 
-for (const f of ['lib/util.js', 'lib/crypto.js', 'lib/vault.js']) {
+for (const f of ['lib/util.js', 'lib/import.js', 'lib/crypto.js', 'lib/vault.js']) {
   vm.runInThisContext(readFileSync(path.join(root, f), 'utf8'), { filename: f });
 }
 
@@ -1367,6 +1367,223 @@ await test('el blob guarda la papelera y las carpetas cifradas y sobrevive a un 
   assert.equal((await a2.list({})).stats.folders.includes('Secreta'), true);
 });
 
+
+await test('importar CSV: columnas NordPass, alias en español, tipos y carpetas', async () => {
+  const I = globalThis.VPImport;
+  const H = I.TEMPLATE_HEADERS;
+  const row = (o) => H.map((h) => o[h] || '');
+  const rows = [
+    H,
+    row({ name: 'GitHub', url: 'https://github.com', username: 'ada', password: 'gh-pass, "rara"', note: 'Línea 1\nLínea 2', folder: 'Trabajo', totp: 'JBSWY3DPEHPK3PXP' }),
+    row({ name: 'Visa', cardholdername: 'ADA LOVELACE', cardnumber: '4111 1111 1111 1111', cvc: '123', expirydate: '12/2028', folder: 'Banca' }),
+    row({ name: 'Nota segura', note: 'Códigos de recuperación', folder: 'Personal' }),
+    row({ name: 'Contacto', full_name: 'Ada Lovelace', phone_number: '+56 9 1234', email: 'ada@example.com', address1: 'Calle 1', address2: 'Depto 2', city: 'Santiago', state: 'RM', zipcode: '8320000', country: 'Chile', folder: 'Amigos' }),
+  ];
+  const csv = I.buildCsv(rows);
+  const res = I.parseCsvText(csv);
+  assert.equal(res.ok, true);
+  assert.equal(res.entries.length, 4);
+  assert.equal(res.skipped, 0);
+  const [pw, card, note, contact] = res.entries;
+  assert.equal(pw.type, 'password');
+  assert.equal(pw.password, 'gh-pass, "rara"');
+  assert.equal(pw.notes, 'Línea 1\nLínea 2\n\nTOTP: JBSWY3DPEHPK3PXP');
+  assert.equal(pw.folder, 'Trabajo');
+  assert.equal(pw.host, 'github.com');
+  assert.equal(card.type, 'card');
+  assert.equal(card.cardNumber, '4111111111111111');
+  assert.equal(card.cvc, '123');
+  assert.equal(card.expMonth, '12');
+  assert.equal(card.expYear, '2028');
+  assert.equal(card.folder, 'Banca');
+  assert.equal(note.type, 'note');
+  assert.equal(note.notes, 'Códigos de recuperación');
+  assert.equal(contact.type, 'contact');
+  assert.equal(contact.contactName, 'Ada Lovelace');
+  assert.equal(contact.email, 'ada@example.com');
+  assert.equal(contact.phone, '+56 9 1234');
+  assert.match(contact.address, /Calle 1, Depto 2, Santiago, RM, 8320000, Chile/);
+  assert.equal(contact.folder, 'Amigos');
+
+  // Alias en español, separador punto y coma y cabecera precedida de título.
+  const csvEs = '\uFEFFNombre;Usuario;Contraseña;Sitio web;Nota;Carpeta\nCorreo;ada@example.com;clave-1;https://mail.example.com;nota;Trabajo\n';
+  const es = I.parseCsvText(csvEs);
+  assert.equal(es.ok, true);
+  assert.equal(es.entries.length, 1);
+  assert.equal(es.entries[0].title, 'Correo');
+  assert.equal(es.entries[0].username, 'ada@example.com');
+  assert.equal(es.entries[0].password, 'clave-1');
+  assert.equal(es.entries[0].url, 'https://mail.example.com');
+  assert.equal(es.entries[0].folder, 'Trabajo');
+
+  // Filas inválidas se omiten en vez de romper la importación.
+  const bad = I.parseCsvText('name,url,username,password,cardnumber\nSin pass,https://x.com,u,,, \nTarjeta mala,,,,1234\nBuena,https://ok.com,u,p,, \n');
+  assert.equal(bad.ok, true);
+  assert.equal(bad.entries.length, 1);
+  assert.equal(bad.skipped, 2);
+});
+
+await test('importar Excel .xlsx: plantilla, exportación y lectura de hojas compartidas/ocultas', async () => {
+  const I = globalThis.VPImport;
+  // Plantilla: hoja Elementos + hoja Formato.
+  const tpl = I.buildTemplateXlsx();
+  const tplSheets = await I.parseXlsx(tpl);
+  assert.equal(tplSheets.length, 2);
+  assert.equal(tplSheets[0].name, 'Elementos');
+  assert.equal(tplSheets[0].rows[0].length, 21);
+  assert.equal(tplSheets[0].rows[0][7], 'cvc');
+  assert.ok(tplSheets[1].rows.length > 10);
+  const tplParse = await I.parseXlsxBytes(tpl);
+  assert.equal(tplParse.ok, true);
+  assert.equal(tplParse.entries.length, 0);
+
+  // Exportación y reimportación (todos los tipos).
+  const entries = [
+    { type: 'password', title: 'GitHub', url: 'https://github.com', username: 'ada', password: 'p<&"1', notes: 'nota\ncon salto', folder: 'Trabajo' },
+    { type: 'card', title: 'Visa', cardholder: 'ADA', cardNumber: '4111111111111111', cvv: '123', expMonth: '12', expYear: '2028', folder: 'Banca' },
+    { type: 'note', title: 'Nota', notes: 'secreto', folder: 'Personal' },
+    { type: 'contact', title: 'Ada', contactName: 'Ada Lovelace', email: 'ada@example.com', phone: '+56 9 1234', address: 'Calle 1', folder: 'Amigos' },
+    { type: 'document', title: 'DNI', documentNumber: 'X123', notes: 'copia', folder: 'Docs' },
+  ];
+  const xlsx = I.buildExportXlsx(entries);
+  const rt = await I.parseXlsxBytes(xlsx);
+  assert.equal(rt.ok, true);
+  assert.equal(rt.entries.length, 5);
+  assert.equal(rt.entries[0].password, 'p<&"1');
+  assert.equal(rt.entries[0].notes, 'nota\ncon salto');
+  assert.equal(rt.entries[1].cardNumber, '4111111111111111');
+  assert.equal(rt.entries[2].type, 'note');
+  assert.equal(rt.entries[3].type, 'contact');
+  assert.equal(rt.entries[3].email, 'ada@example.com');
+  assert.equal(rt.entries[4].type, 'note'); // documentos: el contenido queda en la nota
+  assert.match(rt.entries[4].notes, /X123/);
+
+  // XLSX creado por Excel/LibreOffice: compresión deflate, sharedStrings, hoja oculta y fecha numérica.
+  const { deflateRawSync } = await import('node:zlib');
+  const enc = new TextEncoder();
+  const shared = ['name', 'url', 'username', 'password', 'note', 'folder', 'Alt', 'https://example.com', 'ada', 'p@ss', 'Hola', 'Trabajo'];
+  const ssXml = `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="12" uniqueCount="12">${shared.map((t) => `<si><t>${t.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</t></si>`).join('')}</sst>`;
+  const s1 = `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`
+    + `<row r="1">${['name', 'cardholdername', 'cardnumber', 'cvc', 'expirydate', 'folder'].map((t, i) => `<c r="${'ABCDEF'[i]}1" t="inlineStr"><is><t>${t}</t></is></c>`).join('')}</row>`
+    + `<row r="2"><c r="A2" t="inlineStr"><is><t>Visa</t></is></c><c r="B2" t="inlineStr"><is><t>ADA</t></is></c><c r="C2"><v>4111111111111111</v></c><c r="D2" t="inlineStr"><is><t>123</t></is></c><c r="E2"><v>46388</v></c><c r="F2" t="inlineStr"><is><t>Banca</t></is></c></row>`
+    + `</sheetData></worksheet>`;
+  const s2 = `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`
+    + `<row r="1">${[0, 1, 2, 3, 4, 5].map((n, i) => `<c r="${'ABCDEF'[i]}1" t="s"><v>${n}</v></c>`).join('')}</row>`
+    + `<row r="2">${[6, 7, 8, 9, 10, 11].map((n, i) => `<c r="${'ABCDEF'[i]}2" t="s"><v>${n}</v></c>`).join('')}</row>`
+    + `</sheetData></worksheet>`;
+  const s3 = `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`
+    + `<row r="1"><c r="A1" t="inlineStr"><is><t>name</t></is></c><c r="B1" t="inlineStr"><is><t>password</t></is></c></row>`
+    + `<row r="2"><c r="A2" t="inlineStr"><is><t>Oculta</t></is></c><c r="B2" t="inlineStr"><is><t>no-importar</t></is></c></row>`
+    + `</sheetData></worksheet>`;
+  const parts = [
+    ['[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>`],
+    ['_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Tarjetas" sheetId="1" r:id="rId1"/><sheet name="Logins" sheetId="2" r:id="rId2"/><sheet name="Oculta" sheetId="3" state="hidden" r:id="rId3"/></sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/><Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>`],
+    ['xl/sharedStrings.xml', ssXml],
+    ['xl/worksheets/sheet1.xml', s1],
+    ['xl/worksheets/sheet2.xml', s2],
+    ['xl/worksheets/sheet3.xml', s3],
+  ];
+  const encZip = new TextEncoder();
+  const chunks = []; let offset = 0; const central = [];
+  for (const [name, xml] of parts) {
+    const nameB = encZip.encode(name);
+    const data = encZip.encode(xml);
+    const comp = deflateRawSync(data);
+    const crc = I.crc32(data);
+    const lh = new Uint8Array(30 + nameB.length);
+    const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true); lv.setUint16(8, 8, true);
+    lv.setUint32(14, crc, true); lv.setUint32(18, comp.length, true); lv.setUint32(22, data.length, true); lv.setUint16(26, nameB.length, true);
+    lh.set(nameB, 30);
+    const localOffset = offset;
+    chunks.push(lh, comp); offset += lh.length + comp.length;
+    const cd = new Uint8Array(46 + nameB.length);
+    const cv = new DataView(cd.buffer);
+    cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 8, true); cv.setUint32(16, crc, true); cv.setUint32(20, comp.length, true); cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nameB.length, true); cv.setUint32(42, localOffset, true);
+    cd.set(nameB, 46);
+    central.push(cd);
+  }
+  let cdSize = 0;
+  for (const c of central) { chunks.push(c); cdSize += c.length; }
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, parts.length, true); ev.setUint16(10, parts.length, true);
+  ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
+  chunks.push(eocd);
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const zip = new Uint8Array(total); let at = 0;
+  for (const c of chunks) { zip.set(c, at); at += c.length; }
+  const real = await I.parseXlsxBytes(zip);
+  assert.equal(real.ok, true);
+  assert.equal(real.entries.length, 2, 'la hoja oculta no se importa');
+  const realCard = real.entries.find((e) => e.type === 'card');
+  assert.equal(realCard.cardNumber, '4111111111111111');
+  assert.equal(realCard.expMonth, '01');
+  assert.equal(realCard.expYear, '2027');
+  const realLogin = real.entries.find((e) => e.type === 'password');
+  assert.equal(realLogin.title, 'Alt');
+  assert.equal(realLogin.username, 'ada');
+  assert.equal(realLogin.password, 'p@ss');
+  assert.equal(realLogin.notes, 'Hola');
+  assert.equal(realLogin.folder, 'Trabajo');
+
+  // Formatos no soportados y archivos corruptos devuelven error legible.
+  const oldXls = await I.parseXlsxBytes(new Uint8Array([0xD0, 0xCF, 0x11, 0xE0, 0, 0, 0, 0]));
+  assert.equal(oldXls.ok, false);
+  assert.match(oldXls.error, /\.xls/);
+  const broken = await I.parseXlsxBytes(new Uint8Array([0x50, 0x4B, 3, 4, 0, 0, 0, 0]));
+  assert.equal(broken.ok, false);
+});
+
+await test('importEntries: importa todos los tipos, conserva carpetas, deduplica y reemplaza', async () => {
+  const t = makeEnv();
+  const a = VP.createVaultActions(t.env);
+  await a.setup({ passphrase: MASTER });
+  await a.createFolder({ name: 'Oficina' });
+  await a.saveEntry({ title: 'Existente', url: 'https://exist.com', username: 'ada', password: 'pw-existente', folder: 'Oficina' });
+  const batch = [
+    { type: 'password', title: 'Existente', url: 'https://exist.com', username: 'ada', password: 'pw-existente', folder: 'Oficina' }, // duplicado
+    { type: 'password', title: 'Nueva', url: 'https://nueva.com', username: 'ada', password: 'pw-nueva', folder: 'Nueva carpeta' },
+    { type: 'card', title: 'Visa', cardholder: 'ADA', cardNumber: '4111111111111111', cvc: '123', expMonth: '12', expYear: '2028', folder: 'Banca' },
+    { type: 'note', title: 'Nota', notes: 'contenido', folder: 'Personal' },
+    { type: 'contact', title: 'Ada', contactName: 'Ada Lovelace', email: 'ada@example.com', phone: '+56 9 1234' },
+    { type: 'document', title: 'DNI', documentNumber: 'X123', folder: 'Docs' },
+    { type: 'card', title: 'Mala', cardNumber: '1234' }, // inválida
+    { type: 'note', title: 'Vacía', notes: '   ' }, // inválida
+  ];
+  const r = await a.importEntries({ entries: batch });
+  assert.equal(r.ok, true);
+  assert.equal(r.added, 5);
+  assert.equal(r.skipped, 3);
+  assert.equal(r.total, 6);
+  const list = await a.list({});
+  assert.equal(list.stats.byType.password, 2);
+  assert.equal(list.stats.byType.card, 1);
+  assert.equal(list.stats.byType.note, 1);
+  assert.equal(list.stats.byType.contact, 1);
+  assert.equal(list.stats.byType.document, 1);
+  const savedCard = list.entries.find((e) => e.type === 'card');
+  const savedCardFull = await a.detail({ id: savedCard.id });
+  assert.equal(savedCardFull.entry.cvv, '123');
+  assert.equal(savedCardFull.entry.expMonth, '12');
+  assert.ok(list.stats.folders.includes('Oficina'));
+  assert.ok(list.stats.folders.includes('Nueva carpeta'));
+  assert.ok(list.stats.folders.includes('Banca'));
+  // reimportar el mismo lote no duplica
+  const again = await a.importEntries({ entries: batch });
+  assert.equal(again.added, 0);
+  assert.equal(again.skipped, 8);
+  // reemplazar deja solo el lote nuevo
+  const rep = await a.importEntries({ entries: [{ type: 'password', title: 'Solo', url: 'https://solo.com', username: 's', password: 'p' }], replace: true });
+  assert.equal(rep.ok, true);
+  assert.equal(rep.added, 1);
+  assert.equal(rep.total, 1);
+  assert.equal((await a.list({})).stats.byType.password, 1);
+});
 
 await test('sello de integridad: recomputado en Node coincide con integrity.json', async () => {
   const { createHash } = await import('node:crypto');

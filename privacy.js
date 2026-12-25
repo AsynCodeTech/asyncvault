@@ -25,7 +25,7 @@
     'assets/fonts/sora-latin-ext.woff2', 'assets/fonts/sora-latin.woff2',
     'background.core.js', 'background.js', 'content.js',
     'icons/icon-128.png', 'icons/icon-16.png', 'icons/icon-32.png', 'icons/icon-48.png', 'icons/icon.svg', 'icons/mark.svg',
-    'lib/cloud.js', 'lib/code-verify.js', 'lib/crypto.js', 'lib/i18n.js', 'lib/icons.js', 'lib/util.js', 'lib/vault.js',
+    'lib/cloud.js', 'lib/code-verify.js', 'lib/crypto.js', 'lib/i18n.js', 'lib/icons.js', 'lib/import.js', 'lib/util.js', 'lib/vault.js',
     'manifest.json', 'panel.html', 'panel.js', 'popup.html', 'popup.js',
     'privacy.html', 'privacy.js', 'styles/code-verify.css', 'styles/common.css', 'styles/content.css', 'styles/panel.css', 'styles/popup.css', 'styles/privacy.css', 'styles/shared.css',
     'welcome.html', 'welcome.js',

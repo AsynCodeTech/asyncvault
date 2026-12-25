@@ -2972,6 +2972,7 @@
       if (type === 'document' && checkFilePayload(type, raw.fileData)) return null;
       return cleanEntry(Object.assign({}, raw, {
         type,
+        cvv: raw.cvv || raw.cvc,
         title: raw.title || raw.name || '',
         notes: raw.notes || raw.note || '',
         folder: raw.folder || raw.group || '',
@@ -3063,6 +3064,39 @@
       return { ok: true, added, skipped };
     }
 
+    /**
+     * Importa elementos ya normalizados (CSV, Excel u otros gestores) con el
+     * mismo modelo de tipos y carpetas que la bóveda. Omite inválidos y
+     * duplicados exactos; con `replace` sustituye el contenido actual.
+     */
+    async function importEntries({ entries, replace } = {}) {
+      const v = await decryptVault();
+      if (!v.ok) return v;
+      const work = replace ? { items: [], trash: [], folders: [] } : { items: v.items, trash: v.trash, folders: v.folders };
+      let added = 0, skipped = 0;
+      const ids = new Set(work.items.concat(work.trash).map((e) => e.id));
+      const seen = new Set(work.items.map(entryDedupeKey));
+      for (const raw of entries || []) {
+        if (!raw || typeof raw !== 'object') { skipped++; continue; }
+        const e = fromImport(raw);
+        if (!e) { skipped++; continue; }
+        const err = entryError(e, e.type);
+        if (err) { skipped++; continue; }
+        if (ids.has(e.id)) e.id = randomId();
+        const key = entryDedupeKey(e);
+        if (seen.has(key)) { skipped++; continue; }
+        seen.add(key);
+        ids.add(e.id);
+        work.items.push(e);
+        added++;
+      }
+      work.folders = foldersFor(work.items, work.folders);
+      if (!added && !replace) return { ok: true, added: 0, skipped, total: work.items.length };
+      const saved = await saveVault(work);
+      if (!saved.ok) return saved;
+      return { ok: true, added, skipped, total: work.items.length };
+    }
+
     async function exportData() {
       const v = await decryptVault();
       if (!v.ok) return v;
@@ -3152,7 +3186,7 @@
       saveEntry, deleteEntry, updateMeta, touchUse, checkSave,
       listTrash, restoreEntry, deleteForever, emptyTrash, purgeTrash,
       listFolders, createFolder, renameFolder, deleteFolder,
-      importItems, importExternal, exportData,
+      importItems, importExternal, importEntries, exportData,
       clearVault, recoveryHint, saveHint, meta, getSettings, saveSettings, scorePassword, healthOf,
       syncNow, syncStatus, pushNow, pullFromCloud, importRemote, linkCloud,
     };
@@ -3818,6 +3852,7 @@ const handlers = {
   'vp:export': () => actions.exportData(),
   'vp:import': (m) => actions.importItems(m),
   'vp:import-external': (m) => actions.importExternal(m.entries),
+  'vp:import-data': (m) => actions.importEntries(m),
   'vp:import-chrome': importFromChrome,
   'vp:clear': () => actions.clearVault(),
   'vp:recovery-hint': () => actions.recoveryHint(),

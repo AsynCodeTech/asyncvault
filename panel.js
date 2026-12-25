@@ -1405,11 +1405,11 @@
             <div class="v" style="max-width:320px"><input class="input" id="set-hint" placeholder="Sin pista" value="${esc(meta.hint || '')}" maxlength="80"><button class="btn btn-outline" data-act="save-hint">Guardar</button></div>
           </div>
           <div class="kv-row">
-            <div class="k"><label>Crear copia de seguridad</label><small>Descarga un JSON con todos tus elementos (contraseñas, notas, tarjetas, contactos, documentos y papelera) <b>en claro</b>. Guárdalo en un lugar seguro y bórralo cuando termines.</small></div>
-            <div class="v"><button class="btn btn-outline" data-act="export">${AppIcon('download', { size: 'action' })} Exportar JSON</button></div>
+            <div class="k"><label>Exportar copia o hoja</label><small>Descarga tus elementos <b>en claro</b> para guardarlos o pasarlos a otro gestor. JSON conserva todo (tipos, carpetas, papelera y adjuntos); Excel y CSV usan las columnas de NordPass. Guárdalos en un lugar seguro y bórralos al terminar.</small></div>
+            <div class="v" style="flex-wrap:wrap;gap:6px"><button class="btn btn-outline" data-act="export">${AppIcon('download', { size: 'action' })} JSON</button><button class="btn btn-outline" data-act="export-xlsx">${AppIcon('download', { size: 'action' })} Excel</button><button class="btn btn-outline" data-act="export-csv">${AppIcon('download', { size: 'action' })} CSV</button></div>
           </div>
           <div class="kv-row">
-            <div class="k"><label>Restaurar copia o importar</label><small>Acepta copias de AsyncVault (todos los tipos, carpetas y papelera), listas JSON con campos title, url, username y password, o el CSV de contraseñas de Chrome.</small></div>
+            <div class="k"><label>Restaurar copia o importar</label><small>Sube un Excel (.xlsx), CSV o una copia JSON de AsyncVault. Reconoce exportaciones de NordPass, Chrome, Bitwarden, LastPass, 1Password y KeePass, o rellena la plantilla descargable. Se fusiona sin duplicar.</small></div>
             <div class="v"><button class="btn btn-outline" data-act="open-import">${AppIcon('upload', { size: 'action' })} Importar…</button></div>
           </div>
         </div>
@@ -1969,50 +1969,241 @@
     enterGate('lock', 'Tu bóveda está bloqueada. Vuelve a introducir la contraseña maestra para entrar.');
   }
 
-  async function doExport() {
-    const r = await api({ type: 'vp:export' });
-    if (!r.ok) { if (r.locked) enterGate('lock'); else toast(r.error || 'No se pudo exportar', 'err'); return; }
-    const blob = new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' });
+  /** Descarga un Blob como archivo, con nombre y extensión dados. */
+  function downloadBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = `asyncvault-copia-${new Date().toISOString().slice(0, 10)}.json`;
+    a.href = url; a.download = filename;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  const stampDate = () => new Date().toISOString().slice(0, 10);
+  const trText = (s) => (window.VPI18N ? window.VPI18N.translateTextValue(s) : s);
+
+  /** Exporta en claro: JSON (copia completa), Excel o CSV con columnas NordPass. */
+  async function doExport(format = 'json') {
+    const r = await api({ type: 'vp:export' });
+    if (!r.ok) { if (r.locked) enterGate('lock'); else toast(r.error || 'No se pudo exportar', 'err'); return; }
+    const date = stampDate();
+    if (format === 'xlsx') {
+      if (!window.VPImport) { toast('No se pudo preparar el Excel', 'err'); return; }
+      const bytes = window.VPImport.buildExportXlsx(r.entries || []);
+      downloadBlob(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `asyncvault-${date}.xlsx`);
+      toast('Excel exportado');
+      return;
+    }
+    if (format === 'csv') {
+      if (!window.VPImport) { toast('No se pudo preparar el CSV', 'err'); return; }
+      const text = window.VPImport.buildExportCsv(r.entries || []);
+      downloadBlob(new Blob([text], { type: 'text/csv;charset=utf-8' }), `asyncvault-${date}.csv`);
+      toast('CSV exportado');
+      return;
+    }
+    downloadBlob(new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' }), `asyncvault-copia-${date}.json`);
     toast('Copia exportada');
   }
 
-  async function doImport(file) {
-    const text = await file.text();
-    let r = await api({ type: 'vp:import', text });
-    if (!r.ok && /JSON/i.test(r.error || '')) {
-      // ¿Es el CSV de contraseñas de Chrome? ("name,url,username,password")
-      const csv = parseCsvPasswords(text);
-      if (csv.length) { r = await api({ type: 'vp:import-external', entries: csv }); r.skipped = r.skipped || 0; }
+  function downloadTemplate(format) {
+    if (!window.VPImport) { toast('No se pudo preparar la plantilla', 'err'); return; }
+    if (format === 'csv') {
+      downloadBlob(new Blob([window.VPImport.buildTemplateCsv()], { type: 'text/csv;charset=utf-8' }), 'asyncvault-plantilla.csv');
+    } else {
+      downloadBlob(new Blob([window.VPImport.buildTemplateXlsx()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'asyncvault-plantilla.xlsx');
     }
-    if (!r.ok) { toast(r.error || 'No se pudo importar', 'err', 3600); return; }
-    toast(`Importados ${r.added} ${r.added === 1 ? 'elemento' : 'elementos'}${r.skipped ? ` · ${r.skipped} omitidos` : ''}`);
-    await refresh(); S.view = 'passwords'; S.category = 'all'; render();
+    toast('Plantilla descargada');
   }
 
-  /** CSV de Chrome: name,url,username,password,note (comillas dobles escapadas como ""). */
-  function parseCsvPasswords(text) {
-    const lines = text.split(/\r?\n/).filter(Boolean);
-    if (lines.length < 2) return [];
-    const head = lines[0].toLowerCase().split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
-    const iUrl = head.indexOf('url'), iUser = head.indexOf('username'), iPass = head.indexOf('password'), iName = head.indexOf('name'), iNote = head.indexOf('note');
-    if (iUrl < 0 || iPass < 0) return [];
-    const parseLine = (line) => {
-      const out = []; let cur = '', q = false;
-      for (let i = 0; i < line.length; i++) {
-        const ch = line[i];
-        if (q) { if (ch === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; }
-        else if (ch === '"') q = true;
-        else if (ch === ',') { out.push(cur); cur = ''; }
-        else cur += ch;
-      }
-      out.push(cur); return out;
+  function previewRowsHtml(entries, limit = 6) {
+    const list = entries.slice(0, limit);
+    if (!list.length) return '';
+    const counts = {};
+    for (const e of entries) counts[e.type || 'password'] = (counts[e.type || 'password'] || 0) + 1;
+    const chips = Object.keys(counts).map((type) => {
+      const info = entryTypeInfo(type);
+      return `<span class="chip">${esc(info.label)} · ${counts[type]}</span>`;
+    }).join('');
+    const rows = list.map((e) => {
+      const type = e.type || 'password';
+      const info = entryTypeInfo(type);
+      const title = e.title || e.name || e.contactName || trText('(sin nombre)');
+      const detail = type === 'password' ? (e.username || '') : (type === 'contact' ? (e.email || e.phone || '') : '');
+      return `<li><span class="type-badge t-${esc(type)}">${esc(info.label)}</span><span class="import-sample-title" data-i18n-skip>${esc(title)}</span><span class="import-sample-meta" data-i18n-skip>${esc([detail, e.folder || ''].filter(Boolean).join(' · '))}</span></li>`;
+    }).join('');
+    return `<div class="import-counts">${chips}</div><ul class="import-sample">${rows}${entries.length > limit ? `<li class="import-more">… ${entries.length - limit} más</li>` : ''}</ul>`;
+  }
+
+  /** Diálogo de importación: guía de formato, plantillas, vista previa y confirmación. */
+  function openImportDialog() {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'dlg dlg-wide import-dlg';
+    const columns = (window.VPImport ? window.VPImport.TEMPLATE_HEADERS : []).join(', ');
+    dlg.innerHTML = `<div class="dlg-body">
+      <div class="dlg-head">
+        <div>
+          <div class="dlg-title">Importar datos</div>
+          <p class="dlg-text" style="margin-top:3px">Sube un Excel (.xlsx), CSV o una copia JSON de AsyncVault. Se fusiona con lo que ya tienes y omite duplicados exactos.</p>
+        </div>
+        <button class="icon-btn dlg-close" type="button" data-act="x" title="Cerrar" aria-label="Cerrar">${AppIcon('x', { size: 'action' })}</button>
+      </div>
+      <section class="import-guide">
+        <div class="import-guide-head"><strong>Formato de la hoja</strong><span class="chip blue">Excel .xlsx · CSV</span></div>
+        <p>Usa las columnas de NordPass para pasar contraseñas, tarjetas, notas y contactos de otro gestor. Una fila por elemento; también se aceptan encabezados habituales en español e inglés y exportaciones de Chrome, Bitwarden, LastPass, 1Password, KeePass o Dashlane.</p>
+        <code class="import-cols" data-i18n-skip>${esc(columns)}</code>
+        <ul class="import-rules">
+          <li>password → contraseña; cardnumber → tarjeta; full_name, email o teléfono → contacto; solo note → nota segura.</li>
+          <li>La columna folder crea o respeta la carpeta; si falta, se guarda sin carpeta. totp y campos extra se conservan en la nota.</li>
+          <li>Las tarjetas necesitan entre 12 y 19 dígitos en cardnumber; la caducidad admite MM/AAAA, MM/AA o AAAA-MM.</li>
+          <li>Las copias JSON de AsyncVault conservan todos los tipos, adjuntos y la papelera.</li>
+        </ul>
+        <div class="import-tpl-actions">
+          <span>Descarga una plantilla lista para rellenar:</span>
+          <button class="btn btn-outline btn-sm" type="button" data-act="tpl-xlsx">${AppIcon('download', { size: 'action' })} Plantilla Excel</button>
+          <button class="btn btn-outline btn-sm" type="button" data-act="tpl-csv">${AppIcon('download', { size: 'action' })} Plantilla CSV</button>
+        </div>
+      </section>
+      <div class="import-pick">
+        <button class="btn btn-primary" type="button" data-act="pick-file">${AppIcon('upload', { size: 'action' })} Elegir archivo…</button>
+        <input type="file" id="import-file" class="sr-only" accept=".xlsx,.csv,.json,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+        <span class="import-filename" id="import-filename" data-i18n-skip></span>
+      </div>
+      <div class="import-status" id="import-status" role="status" aria-live="polite"></div>
+      <div class="import-preview" id="import-preview"></div>
+      <label class="toggle-row import-replace hidden" id="import-replace-row">
+        <span>Borrar lo que tengo ahora y reemplazar la bóveda</span>
+        <input class="toggle" type="checkbox" id="import-replace">
+      </label>
+      <div class="field-error" id="import-error" role="alert"></div>
+      <div class="dlg-actions">
+        <button class="btn btn-ghost" type="button" data-act="cancel">Cancelar</button>
+        <button class="btn btn-primary" type="button" data-act="do-import" id="import-confirm" disabled>Importar</button>
+      </div>
+    </div>`;
+    document.body.appendChild(dlg);
+    hydrateIcons(dlg);
+    const $ = (sel) => dlg.querySelector(sel);
+    const fileInput = $('#import-file');
+    const filenameEl = $('#import-filename');
+    const statusEl = $('#import-status');
+    const previewEl = $('#import-preview');
+    const errorEl = $('#import-error');
+    const confirmBtn = $('#import-confirm');
+    const replaceRow = $('#import-replace-row');
+    const replaceCb = $('#import-replace');
+    let parsed = null;
+    let busy = false;
+
+    const close = () => { try { dlg.close(); } catch { /* noop */ } dlg.remove(); };
+    const setError = (msg) => { errorEl.textContent = msg || ''; };
+    const setStatus = (msg) => { statusEl.textContent = msg || ''; };
+    const resetParsed = () => {
+      parsed = null; setError(''); previewEl.innerHTML = ''; confirmBtn.disabled = true;
+      confirmBtn.textContent = 'Importar';
+      replaceRow.classList.add('hidden'); replaceCb.checked = false;
+      replaceCb.disabled = false;
     };
-    return lines.slice(1).map(parseLine).filter((c) => c.length > 1).map((c) => ({ host: hostnameOf(c[iUrl] || '') || '', url: c[iUrl] || '', username: iUser >= 0 ? c[iUser] || '' : '', password: iPass >= 0 ? c[iPass] || '' : '', title: iName >= 0 ? c[iName] || '' : '', note: iNote >= 0 ? c[iNote] || '' : '' }));
+
+    async function readFile(file) {
+      resetParsed();
+      if (!file) return;
+      filenameEl.textContent = file.name || '';
+      const ext = (String(file.name || '').split('.').pop() || '').toLowerCase();
+      setStatus('Leyendo archivo…');
+      try {
+        if (ext === 'json') {
+          const text = await file.text();
+          let data;
+          try { data = JSON.parse(text); } catch { throw new Error('El archivo no es un JSON válido.'); }
+          const incoming = Array.isArray(data) ? data : (data && Array.isArray(data.entries) ? data.entries : null);
+          if (!incoming) throw new Error('Formato no reconocido: se esperaba una lista de entradas o { "entries": [...] }.');
+          const trashCount = data && !Array.isArray(data) && Array.isArray(data.trash) ? data.trash.length : 0;
+          parsed = { kind: 'json', text, total: incoming.length, trashCount, entries: incoming.slice(0, 100) };
+          setStatus(`Copia JSON lista: ${incoming.length} ${incoming.length === 1 ? 'elemento' : 'elementos'}${trashCount ? ` y ${trashCount} en la papelera` : ''}.`);
+          previewEl.innerHTML = previewRowsHtml(incoming.map((e) => (e && typeof e === 'object' ? e : {})));
+          confirmBtn.textContent = incoming.length === 1 ? 'Importar 1 elemento' : `Importar ${incoming.length} elementos`;
+          confirmBtn.disabled = false;
+          replaceRow.classList.remove('hidden');
+          return;
+        }
+        if (ext === 'xlsx') {
+          if (!window.VPImport) throw new Error('No se pudo cargar el lector de Excel.');
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const res = await window.VPImport.parseXlsxBytes(bytes);
+          if (!res.ok) throw new Error(res.error || 'No se pudo leer el Excel.');
+          applySheetResult(res);
+          return;
+        }
+        if (ext === 'csv' || file.type === 'text/csv') {
+          if (!window.VPImport) throw new Error('No se pudo cargar el lector de CSV.');
+          const text = await file.text();
+          const res = window.VPImport.parseCsvText(text);
+          if (!res.ok) throw new Error(res.error || 'No se pudo leer el CSV.');
+          applySheetResult(res);
+          return;
+        }
+        throw new Error('Formato no compatible. Usa un archivo Excel .xlsx, CSV o JSON.');
+      } catch (err) {
+        setStatus('');
+        setError((err && err.message) || 'No se pudo leer el archivo.');
+      }
+    }
+
+    function applySheetResult(res) {
+      const entries = res.entries || [];
+      parsed = { kind: 'sheet', entries };
+      const bits = [`${entries.length} ${entries.length === 1 ? 'elemento listo' : 'elementos listos'} para importar`];
+      if (res.skipped) bits.push(`${res.skipped} ${res.skipped === 1 ? 'fila omitida' : 'filas omitidas'}`);
+      setStatus(bits.join(' · ') + '.');
+      const warn = Array.isArray(res.warnings) && res.warnings.length ? `<p class="import-warn">${esc(res.warnings.join(' '))}</p>` : '';
+      previewEl.innerHTML = previewRowsHtml(entries) + warn;
+      if (res.skipped) setError(`${res.skipped} ${res.skipped === 1 ? 'fila no tenía datos válidos o le faltaba un campo obligatorio' : 'filas no tenían datos válidos o les faltaba un campo obligatorio'} y se omitirán.`);
+      confirmBtn.textContent = entries.length === 1 ? 'Importar 1 elemento' : `Importar ${entries.length} elementos`;
+      confirmBtn.disabled = entries.length === 0;
+      replaceRow.classList.remove('hidden');
+    }
+
+    $('#import-file')?.addEventListener('change', (ev) => {
+      const f = ev.target.files && ev.target.files[0];
+      if (f) readFile(f);
+    });
+    dlg.querySelector('[data-act="pick-file"]').addEventListener('click', () => { if (!busy) fileInput.click(); });
+    dlg.querySelector('[data-act="tpl-xlsx"]').addEventListener('click', () => downloadTemplate('xlsx'));
+    dlg.querySelector('[data-act="tpl-csv"]').addEventListener('click', () => downloadTemplate('csv'));
+    dlg.querySelector('[data-act="x"]').addEventListener('click', close);
+    dlg.querySelector('[data-act="cancel"]').addEventListener('click', close);
+    dlg.addEventListener('click', (ev) => { if (ev.target === dlg && !busy) close(); });
+    dlg.addEventListener('cancel', (ev) => { if (busy) ev.preventDefault(); });
+    dlg.querySelector('[data-act="do-import"]').addEventListener('click', async () => {
+      if (!parsed || busy) return;
+      const replace = !!replaceCb.checked;
+      const count = parsed.kind === 'json' ? parsed.total : parsed.entries.length;
+      if (replace) {
+        const ok = await confirmDialog({
+          title: '¿Reemplazar la bóveda actual?',
+          text: `Se borrarán los elementos actuales y se importarán ${count} ${count === 1 ? 'elemento' : 'elementos'}. Esta acción no se puede deshacer.`,
+          confirmLabel: 'Reemplazar e importar', danger: true, iconName: 'triangleAlert',
+        });
+        if (!ok) return;
+      }
+      busy = true; setError(''); confirmBtn.disabled = true;
+      replaceCb.disabled = true;
+      let r;
+      if (parsed.kind === 'json') r = await api({ type: 'vp:import', text: parsed.text, replace });
+      else r = await api({ type: 'vp:import-data', entries: parsed.entries, replace });
+      busy = false;
+      if (!r.ok) {
+        if (r.locked) { close(); enterGate('lock'); return; }
+        setError(r.error || 'No se pudo importar');
+        confirmBtn.disabled = !parsed;
+        replaceCb.disabled = false;
+        return;
+      }
+      close();
+      toast(`Importados ${r.added} ${r.added === 1 ? 'elemento' : 'elementos'}${r.skipped ? ` · ${r.skipped} omitidos` : ''}`);
+      await refresh();
+      S.view = 'passwords'; S.category = 'all'; S.folder = null; S.query = ''; render();
+    });
+    dlg.showModal();
   }
 
   /* --------------------------- editor ------------------------------ */
@@ -2703,8 +2894,10 @@
         else toast((r && r.error) || 'No se pudo sincronizar', 'err');
         break;
       }
-      case 'export': await doExport(); break;
-      case 'open-import': pickImportFile(); break;
+      case 'export': await doExport('json'); break;
+      case 'export-xlsx': await doExport('xlsx'); break;
+      case 'export-csv': await doExport('csv'); break;
+      case 'open-import': openImportDialog(); break;
       case 'wipe': {
         const ok = await confirmDialog({ title: '¿Borrar toda la bóveda?', text: 'Se eliminará la bóveda cifrada de tu cuenta AsyncVault y se borrará de la sesión en este dispositivo. Si no tienes una copia, no hay vuelta atrás.', confirmLabel: 'Borrar todo', danger: true, iconName: 'trash2' });
         if (!ok) break;
@@ -2714,13 +2907,6 @@
       }
     }
   });
-
-  function pickImportFile() {
-    const input = document.createElement('input');
-    input.type = 'file'; input.accept = '.json,.csv,application/json,text/csv';
-    input.addEventListener('change', () => { const f = input.files && input.files[0]; if (f) doImport(f); });
-    input.click();
-  }
 
   document.addEventListener('keydown', (e) => {
     if (S.screen !== 'app') return;

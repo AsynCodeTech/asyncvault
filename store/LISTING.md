@@ -32,6 +32,7 @@ GUARDA TODO EN UN SOLO LUGAR
 - Contraseñas, passkeys, notas seguras, tarjetas, contactos y documentos cifrados, cada tipo en su propia sección.
 - Carpetas, favoritos, papelera con recuperación durante 30 días y generador de contraseñas seguras.
 - Adjunta documentos cifrados y expórtalos solo cuando tú lo pidas.
+- Importa y exporta en JSON, Excel (.xlsx) o CSV: plantillas descargables, formato NordPass y compatibilidad con exportaciones de Chrome, Bitwarden, LastPass, 1Password, KeePass y Dashlane.
 
 RELLENA TUS INICIOS DE SESIÓN
 - Cuando enfocas un campo de usuario o contraseña en una web, AsyncVault te muestra las credenciales guardadas para ese sitio y las rellena únicamente cuando pulsas «Rellenar».
@@ -52,7 +53,7 @@ LÍMITES HONESTOS
 - Si olvidas tu contraseña maestra, no hay recuperación posible.
 - La segunda llave no sustituye a tu contraseña maestra: si alguien conoce tu maestra y además accede a tu cuenta o a la base de datos, podría descifrar la bóveda.
 - La pista opcional se guarda sin cifrar.
-- Las copias exportadas van en claro; guárdalas en un lugar seguro.
+- Las copias y hojas exportadas (JSON, Excel, CSV) van en claro y no se suben a ningún servidor; guárdalas en un lugar seguro y bórralas al terminar. Excel/CSV no incluyen adjuntos, passkeys ni papelera: para una copia fiel usa JSON.
 - Un dispositivo desbloqueado o comprometido puede exponer lo que muestre en pantalla.
 ```
 

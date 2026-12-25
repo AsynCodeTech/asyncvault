@@ -1598,6 +1598,130 @@ await step('i18n: idioma no soportado muestra el selector y no la interfaz', asy
   }
 });
 
+await step('panel: exportar Excel/CSV, descargar plantillas e importar CSV y XLSX', async () => {
+  const fs = await import('node:fs/promises');
+  // Primero comprobamos que el nuevo diálogo y sus estados se traducen al inglés.
+  await panel.evaluate(() => new Promise((resolve) => chrome.storage.session.set({ lang: 'en' }, resolve)));
+  await panel.goto(`chrome-extension://${extId}/panel.html`);
+  await panel.waitForSelector('.shell .side, #gate-pass', { timeout: 10000 });
+  await ensurePanelUnlocked();
+  await panel.click('.nav-item[data-view="settings"]');
+  await panel.waitForSelector('[data-act="open-import"]');
+  assert.match(await panel.textContent('main'), /Export backup or sheet/);
+  await panel.click('[data-act="open-import"]');
+  await panel.waitForSelector('dialog.import-dlg[open]');
+  await sleep(350);
+  const enDlg = await panel.textContent('dialog.import-dlg');
+  assert.match(enDlg, /Import data/);
+  assert.match(enDlg, /Sheet format/);
+  assert.match(enDlg, /Excel template/);
+  assert.match(enDlg, /Choose file…/);
+  assert.match(enDlg, /Cancel/);
+  assert.doesNotMatch(enDlg, /(Formato de la hoja|Elegir archivo|Plantilla Excel|Plantilla CSV|Importar datos|Cancelar)/);
+  await panel.setInputFiles('#import-file', { name: 'en.csv', mimeType: 'text/csv', buffer: Buffer.from('name,url,username,password,folder\nInglés,https://en.example.com,ada,pw-1,Sala\n', 'utf8') });
+  await panel.waitForFunction(() => { const b = document.getElementById('import-confirm'); return b && !b.disabled; }, null, { timeout: 8000 });
+  await sleep(350);
+  assert.match(await panel.textContent('#import-confirm'), /Import 1 item/);
+  assert.match(await panel.textContent('#import-status'), /1 item ready to import\./);
+  assert.doesNotMatch(await panel.textContent('#import-preview'), /Contraseña/);
+  await panel.click('dialog.import-dlg [data-act="cancel"]');
+  await panel.waitForSelector('dialog.import-dlg', { state: 'detached' });
+  // Volvemos al español para el resto de la prueba.
+  await panel.evaluate(() => new Promise((resolve) => chrome.storage.session.set({ lang: 'es' }, resolve)));
+  await panel.goto(`chrome-extension://${extId}/panel.html`);
+  await panel.waitForSelector('.shell .side', { timeout: 10000 });
+  await sleep(200);
+  await panel.goto(`chrome-extension://${extId}/panel.html`);
+  await panel.waitForSelector('.shell .side, #gate-pass', { timeout: 10000 });
+  await ensurePanelUnlocked();
+  await panel.click('.nav-item[data-view="settings"]');
+  await panel.waitForSelector('[data-act="export-xlsx"]');
+
+  // Exportar Excel (.xlsx real, cabecera ZIP) y CSV con columnas NordPass.
+  const [dlx] = await Promise.all([panel.waitForEvent('download'), panel.click('[data-act="export-xlsx"]')]);
+  assert.match(dlx.suggestedFilename(), /^asyncvault-\d{4}-\d{2}-\d{2}\.xlsx$/);
+  const xbuf = await fs.readFile(await dlx.path());
+  assert.deepEqual([...xbuf.subarray(0, 2)], [0x50, 0x4B], 'el Excel debe ser un .xlsx ZIP');
+  const [dcsv] = await Promise.all([panel.waitForEvent('download'), panel.click('[data-act="export-csv"]')]);
+  assert.match(dcsv.suggestedFilename(), /^asyncvault-\d{4}-\d{2}-\d{2}\.csv$/);
+  const csvText = await fs.readFile(await dcsv.path(), 'utf8');
+  assert.match(csvText, /name,url,username,password,note,cardholdername,cardnumber,cvc,expirydate,zipcode,folder,full_name,phone_number,email,address1,address2,city,country,state,totp,shared_folder/);
+
+  // Diálogo de importación: guía de formato y plantillas descargables.
+  await panel.click('[data-act="open-import"]');
+  await panel.waitForSelector('dialog.import-dlg[open]');
+  await sleep(250);
+  const dlgText = await panel.textContent('dialog.import-dlg');
+  assert.match(dlgText, /Formato de la hoja/);
+  assert.match(dlgText, /name, url, username, password/);
+  assert.match(dlgText, /Plantilla Excel/);
+  assert.match(dlgText, /NordPass/);
+  const [dtpl] = await Promise.all([panel.waitForEvent('download'), panel.click('dialog.import-dlg [data-act="tpl-xlsx"]')]);
+  assert.match(dtpl.suggestedFilename(), /plantilla\.xlsx$/);
+  const tplBuf = await fs.readFile(await dtpl.path());
+  assert.deepEqual([...tplBuf.subarray(0, 2)], [0x50, 0x4B]);
+  const [dtplCsv] = await Promise.all([panel.waitForEvent('download'), panel.click('dialog.import-dlg [data-act="tpl-csv"]')]);
+  assert.match(dtplCsv.suggestedFilename(), /plantilla\.csv$/);
+
+  // Vista previa + importación de CSV (contraseña con carpeta) y deduplicación.
+  const csv = 'name,url,username,password,note,folder\nImportada E2E,https://import-e2e.example.com,ada,Clave-E2E-99!,nota de prueba,Carpeta E2E\n';
+  await panel.setInputFiles('#import-file', { name: 'e2e-import.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') });
+  await panel.waitForFunction(() => { const b = document.getElementById('import-confirm'); return b && !b.disabled; }, null, { timeout: 8000 });
+  await sleep(200);
+  const preview = await panel.textContent('#import-preview');
+  assert.match(preview, /Importada E2E/);
+  assert.match(preview, /Carpeta E2E/);
+  await shot(panel, '20-panel-importar');
+  await panel.click('#import-confirm');
+  await panel.waitForSelector('dialog.import-dlg', { state: 'detached' });
+  await sleep(500);
+  const list1 = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'vp:list', query: '', category: 'all' }));
+  const imported = list1.entries.find((e) => e.title === 'Importada E2E');
+  assert.ok(imported, 'la entrada CSV debe quedar importada');
+  assert.equal(imported.folder, 'Carpeta E2E');
+  assert.equal(imported.username, 'ada');
+  assert.equal(list1.entries.filter((e) => e.title === 'Importada E2E').length, 1);
+
+  // Reimportar el mismo CSV no duplica.
+  await panel.click('.nav-item[data-view="settings"]');
+  await panel.waitForSelector('[data-act="open-import"]');
+  await panel.click('[data-act="open-import"]');
+  await panel.waitForSelector('dialog.import-dlg[open]');
+  await panel.setInputFiles('#import-file', { name: 'e2e-import.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') });
+  await panel.waitForFunction(() => { const b = document.getElementById('import-confirm'); return b && !b.disabled; }, null, { timeout: 8000 });
+  await panel.click('#import-confirm');
+  await panel.waitForSelector('dialog.import-dlg', { state: 'detached' });
+  await sleep(400);
+  const list2 = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'vp:list', query: '', category: 'all' }));
+  assert.equal(list2.entries.filter((e) => e.title === 'Importada E2E').length, 1, 'no debe duplicar al reimportar');
+
+  // Importar un .xlsx real generado con la misma librería (tarjeta).
+  await panel.click('.nav-item[data-view="settings"]');
+  await panel.waitForSelector('[data-act="open-import"]');
+  await panel.click('[data-act="open-import"]');
+  await panel.waitForSelector('dialog.import-dlg[open]');
+  const xbytes = await panel.evaluate(() => {
+    const entries = [{ type: 'card', title: 'Tarjeta E2E', cardholder: 'ADA', cardNumber: '4111111111111111', cvv: '321', expMonth: '11', expYear: '2029', folder: 'Banco E2E' }];
+    return Array.from(window.VPImport.buildExportXlsx(entries));
+  });
+  await panel.setInputFiles('#import-file', { name: 'e2e-import.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from(xbytes) });
+  await panel.waitForFunction(() => { const p = document.getElementById('import-preview'); return p && /Tarjeta E2E/.test(p.textContent || ''); }, null, { timeout: 8000 });
+  const xprev = await panel.textContent('#import-preview');
+  assert.match(xprev, /Tarjeta E2E/);
+  assert.match(xprev, /Banco E2E/);
+  await panel.click('#import-confirm');
+  await panel.waitForSelector('dialog.import-dlg', { state: 'detached' });
+  await sleep(500);
+  const list3 = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'vp:list', query: '', category: 'all' }));
+  const card = list3.entries.find((e) => e.title === 'Tarjeta E2E');
+  assert.ok(card, 'la tarjeta del Excel debe quedar importada');
+  assert.equal(card.folder, 'Banco E2E');
+  const det = await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'vp:detail', id }), card.id);
+  assert.equal(det.entry.cvv, '321');
+  assert.equal(det.entry.expMonth, '11');
+  assert.equal(det.entry.expYear, '2029');
+});
+
 await step('sin errores de consola no controlados', async () => {
   assert.deepEqual(errors, []);
 });

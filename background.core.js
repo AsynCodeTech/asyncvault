@@ -385,6 +385,7 @@ const handlers = {
   'vp:export': () => actions.exportData(),
   'vp:import': (m) => actions.importItems(m),
   'vp:import-external': (m) => actions.importExternal(m.entries),
+  'vp:import-data': (m) => actions.importEntries(m),
   'vp:import-chrome': importFromChrome,
   'vp:clear': () => actions.clearVault(),
   'vp:recovery-hint': () => actions.recoveryHint(),
