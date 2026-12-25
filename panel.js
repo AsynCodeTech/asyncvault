@@ -2033,6 +2033,30 @@
     return `<div class="import-counts">${chips}</div><ul class="import-sample">${rows}${entries.length > limit ? `<li class="import-more">… ${entries.length - limit} más</li>` : ''}</ul>`;
   }
 
+  function importLang() {
+    return window.VPI18N && typeof window.VPI18N.getLang === 'function' ? (window.VPI18N.getLang() || 'es') : 'es';
+  }
+
+  function importIssuesHtml(issues) {
+    const errors = issues && Array.isArray(issues.errors) ? issues.errors : [];
+    const warnings = issues && Array.isArray(issues.warnings) ? issues.warnings : [];
+    const lang = importLang();
+    const fmt = (list) => list.slice(0, 20).map((issue) => {
+      const text = window.VPImport && typeof window.VPImport.formatIssue === 'function'
+        ? window.VPImport.formatIssue(issue, lang)
+        : (issue && issue.message) || String(issue);
+      return `<li data-i18n-skip>${esc(text)}</li>`;
+    }).join('') + (list.length > 20 ? `<li class="import-more" data-i18n-skip>… ${list.length - 20} ${esc(trText('más'))}</li>` : '');
+    let html = '';
+    if (errors.length) {
+      html += `<div class="import-errors" role="alert"><strong>${esc(trText('Errores de validación'))} (${errors.length})</strong><ul>${fmt(errors)}</ul></div>`;
+    }
+    if (warnings.length) {
+      html += `<div class="import-warnings"><strong>${esc(trText('Advertencias'))} (${warnings.length})</strong><ul>${fmt(warnings)}</ul></div>`;
+    }
+    return html;
+  }
+
   /** Diálogo de importación: guía de formato, plantillas, vista previa y confirmación. */
   function openImportDialog() {
     const dlg = document.createElement('dialog');
@@ -2053,7 +2077,8 @@
         <ul class="import-rules">
           <li>password → contraseña; cardnumber → tarjeta; full_name, email o teléfono → contacto; solo note → nota segura.</li>
           <li>La columna folder crea o respeta la carpeta; si falta, se guarda sin carpeta. totp y campos extra se conservan en la nota.</li>
-          <li>Las tarjetas necesitan entre 12 y 19 dígitos en cardnumber; la caducidad admite MM/AAAA, MM/AA o AAAA-MM.</li>
+          <li>Las tarjetas necesitan entre 12 y 19 dígitos válidos (Luhn) en cardnumber; CVC de 3–4 dígitos y caducidad MM/AAAA, MM/AA o AAAA-MM.</li>
+          <li>Se validan encabezados (sin columnas duplicadas ni desconocidas con datos), tipos, URL, correo, teléfono, tarjetas y longitudes antes de importar. Si una fila tiene un error, se muestra el detalle y no se importa nada hasta corregir el archivo.</li>
           <li>Las copias JSON de AsyncVault conservan todos los tipos, adjuntos y la papelera.</li>
         </ul>
         <div class="import-tpl-actions">
@@ -2103,26 +2128,60 @@
       replaceCb.disabled = false;
     };
 
+    function renderValidationResult(res, meta) {
+      const entries = res.entries || [];
+      const errors = res.errors || [];
+      const warnings = res.warnings || [];
+      const canImport = errors.length === 0 && entries.length > 0;
+      const kind = meta && meta.kind === 'json' ? 'json' : 'sheet';
+      if (errors.length) {
+        const n = errors.length;
+        setStatus(trText(`${n} ${n === 1 ? 'error' : 'errores'} de validación · no se importará nada hasta corregir el archivo.`));
+        setError(trText('Corrige los errores de validación antes de importar.'));
+      } else if (!entries.length) {
+        setStatus(trText('El archivo no contiene elementos para importar.'));
+        setError(trText('El archivo no contiene elementos para importar.'));
+      } else {
+        let msg = `${entries.length} ${entries.length === 1 ? 'elemento listo' : 'elementos listos'} para importar`;
+        if (kind === 'json' && res.trashCount) msg += ` · ${res.trashCount} en la papelera`;
+        if (warnings.length) msg += ` · ${warnings.length} ${warnings.length === 1 ? 'advertencia' : 'advertencias'}`;
+        msg += '.';
+        setStatus(trText(msg));
+        setError('');
+      }
+      const pv = previewRowsHtml(entries);
+      const issues = importIssuesHtml({ errors, warnings });
+      previewEl.innerHTML = (pv || issues) ? `${pv}${issues}` : '';
+      confirmBtn.textContent = entries.length === 1 ? 'Importar 1 elemento' : `Importar ${entries.length} elementos`;
+      confirmBtn.disabled = !canImport;
+      replaceRow.classList.toggle('hidden', !canImport);
+      if (!canImport) replaceCb.checked = false;
+      return canImport;
+    }
+
     async function readFile(file) {
       resetParsed();
       if (!file) return;
       filenameEl.textContent = file.name || '';
       const ext = (String(file.name || '').split('.').pop() || '').toLowerCase();
-      setStatus('Leyendo archivo…');
+      setStatus(trText('Leyendo archivo…'));
       try {
+        if (file.size > (window.VPImport ? window.VPImport.MAX_IMPORT_BYTES : 15 * 1024 * 1024)) {
+          throw new Error('El archivo supera el tamaño máximo de 15 MB.');
+        }
         if (ext === 'json') {
+          if (!window.VPImport) throw new Error('No se pudo cargar el lector de JSON.');
           const text = await file.text();
-          let data;
-          try { data = JSON.parse(text); } catch { throw new Error('El archivo no es un JSON válido.'); }
-          const incoming = Array.isArray(data) ? data : (data && Array.isArray(data.entries) ? data.entries : null);
-          if (!incoming) throw new Error('Formato no reconocido: se esperaba una lista de entradas o { "entries": [...] }.');
-          const trashCount = data && !Array.isArray(data) && Array.isArray(data.trash) ? data.trash.length : 0;
-          parsed = { kind: 'json', text, total: incoming.length, trashCount, entries: incoming.slice(0, 100) };
-          setStatus(`Copia JSON lista: ${incoming.length} ${incoming.length === 1 ? 'elemento' : 'elementos'}${trashCount ? ` y ${trashCount} en la papelera` : ''}.`);
-          previewEl.innerHTML = previewRowsHtml(incoming.map((e) => (e && typeof e === 'object' ? e : {})));
-          confirmBtn.textContent = incoming.length === 1 ? 'Importar 1 elemento' : `Importar ${incoming.length} elementos`;
-          confirmBtn.disabled = false;
-          replaceRow.classList.remove('hidden');
+          const res = window.VPImport.parseJsonText(text);
+          if (!res.ok) throw new Error(res.error || 'El archivo no es un JSON válido.');
+          const trashCount = res.trashCount || 0;
+          const errors = res.errors || [];
+          const warnings = res.warnings || [];
+          parsed = {
+            kind: 'json', text, total: res.incomingCount != null ? res.incomingCount : (res.entries || []).length,
+            trashCount, entries: res.entries || [], errors, warnings,
+          };
+          renderValidationResult(res, { kind: 'json' });
           return;
         }
         if (ext === 'xlsx') {
@@ -2130,7 +2189,8 @@
           const bytes = new Uint8Array(await file.arrayBuffer());
           const res = await window.VPImport.parseXlsxBytes(bytes);
           if (!res.ok) throw new Error(res.error || 'No se pudo leer el Excel.');
-          applySheetResult(res);
+          parsed = { kind: 'sheet', entries: res.entries || [], errors: res.errors || [], warnings: res.warnings || [] };
+          renderValidationResult(res, { kind: 'sheet' });
           return;
         }
         if (ext === 'csv' || file.type === 'text/csv') {
@@ -2138,28 +2198,15 @@
           const text = await file.text();
           const res = window.VPImport.parseCsvText(text);
           if (!res.ok) throw new Error(res.error || 'No se pudo leer el CSV.');
-          applySheetResult(res);
+          parsed = { kind: 'sheet', entries: res.entries || [], errors: res.errors || [], warnings: res.warnings || [] };
+          renderValidationResult(res, { kind: 'sheet' });
           return;
         }
         throw new Error('Formato no compatible. Usa un archivo Excel .xlsx, CSV o JSON.');
       } catch (err) {
         setStatus('');
-        setError((err && err.message) || 'No se pudo leer el archivo.');
+        setError(trText((err && err.message) || 'No se pudo leer el archivo.'));
       }
-    }
-
-    function applySheetResult(res) {
-      const entries = res.entries || [];
-      parsed = { kind: 'sheet', entries };
-      const bits = [`${entries.length} ${entries.length === 1 ? 'elemento listo' : 'elementos listos'} para importar`];
-      if (res.skipped) bits.push(`${res.skipped} ${res.skipped === 1 ? 'fila omitida' : 'filas omitidas'}`);
-      setStatus(bits.join(' · ') + '.');
-      const warn = Array.isArray(res.warnings) && res.warnings.length ? `<p class="import-warn">${esc(res.warnings.join(' '))}</p>` : '';
-      previewEl.innerHTML = previewRowsHtml(entries) + warn;
-      if (res.skipped) setError(`${res.skipped} ${res.skipped === 1 ? 'fila no tenía datos válidos o le faltaba un campo obligatorio' : 'filas no tenían datos válidos o les faltaba un campo obligatorio'} y se omitirán.`);
-      confirmBtn.textContent = entries.length === 1 ? 'Importar 1 elemento' : `Importar ${entries.length} elementos`;
-      confirmBtn.disabled = entries.length === 0;
-      replaceRow.classList.remove('hidden');
     }
 
     $('#import-file')?.addEventListener('change', (ev) => {
@@ -2175,6 +2222,7 @@
     dlg.addEventListener('cancel', (ev) => { if (busy) ev.preventDefault(); });
     dlg.querySelector('[data-act="do-import"]').addEventListener('click', async () => {
       if (!parsed || busy) return;
+      if ((parsed.errors && parsed.errors.length) || !(parsed.entries && parsed.entries.length)) return;
       const replace = !!replaceCb.checked;
       const count = parsed.kind === 'json' ? parsed.total : parsed.entries.length;
       if (replace) {
@@ -2193,8 +2241,11 @@
       busy = false;
       if (!r.ok) {
         if (r.locked) { close(); enterGate('lock'); return; }
-        setError(r.error || 'No se pudo importar');
-        confirmBtn.disabled = !parsed;
+        setError(trText(r.error || 'No se pudo importar'));
+        if (Array.isArray(r.errors) && r.errors.length) {
+          previewEl.innerHTML = importIssuesHtml({ errors: r.errors, warnings: [] }) + previewEl.innerHTML;
+        }
+        confirmBtn.disabled = !parsed || !!(parsed.errors && parsed.errors.length);
         replaceCb.disabled = false;
         return;
       }

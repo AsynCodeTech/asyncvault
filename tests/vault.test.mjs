@@ -1416,11 +1416,118 @@ await test('importar CSV: columnas NordPass, alias en español, tipos y carpetas
   assert.equal(es.entries[0].url, 'https://mail.example.com');
   assert.equal(es.entries[0].folder, 'Trabajo');
 
-  // Filas inválidas se omiten en vez de romper la importación.
+  // Las filas inválidas se reportan con detalle y bloquean la importación completa.
   const bad = I.parseCsvText('name,url,username,password,cardnumber\nSin pass,https://x.com,u,,, \nTarjeta mala,,,,1234\nBuena,https://ok.com,u,p,, \n');
   assert.equal(bad.ok, true);
   assert.equal(bad.entries.length, 1);
   assert.equal(bad.skipped, 2);
+  assert.equal(bad.errors.length, 2);
+  assert.match(I.formatIssue(bad.errors[0], 'es'), /Fila 2 · password: Falta la contraseña/);
+  assert.match(I.formatIssue(bad.errors[1], 'es'), /Fila 3 · cardnumber: El número de tarjeta no es válido/);
+  assert.match(I.formatIssue(bad.errors[0], 'en'), /Row 2 · password: The item is missing its password/);
+  assert.match(I.formatIssue(bad.errors[1], 'en'), /Row 3 · cardnumber: The card number is not valid/);
+});
+
+await test('validación estricta de importación: campos, encabezados, tipos y JSON', async () => {
+  const I = globalThis.VPImport;
+  // Campos incorrectos: URL y correo en contraseña; teléfono en contacto; Luhn, CVC y caducidad en tarjeta.
+  const badLogin = I.parseCsvText('name,url,username,password,email\nA,not a url,u,p,mal@\n');
+  assert.equal(badLogin.entries.length, 0);
+  assert.ok(badLogin.errors.some((e) => e.code === 'invalid_url'));
+  assert.ok(badLogin.errors.some((e) => e.code === 'invalid_email'));
+  const badContact = I.parseCsvText('name,full_name,email,phone_number\nA,Ada,ada@example.com,123\n');
+  assert.equal(badContact.entries.length, 0);
+  assert.ok(badContact.errors.some((e) => e.code === 'invalid_phone'));
+  const badCard = I.parseCsvText('name,cardnumber,cvc,expirydate\nVisa,4111111111111112,12,13/2028\n');
+  assert.equal(badCard.entries.length, 0);
+  const codes = new Set(badCard.errors.map((e) => e.code));
+  for (const c of ['invalid_luhn', 'invalid_cvc', 'invalid_expiry']) assert.ok(codes.has(c), c);
+
+  // Columnas duplicadas: no se puede saber cuál usar y se bloquea todo.
+  const dup = I.parseCsvText('name,title,url,username,password\nA,B,https://x.com,u,p\n');
+  assert.equal(dup.ok, true);
+  assert.equal(dup.entries.length, 0);
+  assert.ok(dup.errors.some((e) => e.code === 'duplicate_column'));
+
+  // Columna desconocida con datos = error (se perderían); vacía = solo advertencia.
+  const unknownData = I.parseCsvText('name,url,username,password,foobar\nA,https://x.com,u,p,zzz\n');
+  assert.equal(unknownData.entries.length, 0);
+  assert.ok(unknownData.errors.some((e) => e.code === 'unknown_column_data'));
+  const unknownEmpty = I.parseCsvText('name,url,username,password,foobar\nA,https://x.com,u,p,\n');
+  assert.equal(unknownEmpty.entries.length, 1);
+  assert.equal(unknownEmpty.errors.length, 0);
+  assert.ok(unknownEmpty.warnings.some((e) => e.code === 'unknown_columns'));
+  // Celdas sin encabezado también bloquean.
+  const extra = I.parseCsvText('name,url,username,password\nA,https://x.com,u,p,sobra\n');
+  assert.equal(extra.entries.length, 0);
+  assert.ok(extra.errors.some((e) => e.code === 'extra_cells'));
+
+  // Datos que el tipo declarado ignoraría: error con los campos concretos.
+  const conflict = I.parseCsvText('type,name,url,username,password,cardnumber\npassword,A,https://x.com,u,p,4111111111111111\n');
+  assert.equal(conflict.entries.length, 0);
+  assert.ok(conflict.errors.some((e) => e.code === 'conflicting_fields' && /cardnumber/.test(e.params.fields)));
+  const inferConflict = I.parseCsvText('name,url,username,password,cardnumber\nA,https://x.com,u,p,4111111111111111\n');
+  assert.equal(inferConflict.entries.length, 0);
+  assert.ok(inferConflict.errors.some((e) => e.code === 'conflicting_fields'));
+  const unknownType = I.parseCsvText('type,name,username,password\nwifi,A,u,p\n');
+  assert.equal(unknownType.entries.length, 0);
+  assert.ok(unknownType.errors.some((e) => e.code === 'invalid_type'));
+  const shared = I.parseCsvText('name,url,username,password,folder,shared_folder\nA,https://x.com,u,p,Uno,Dos\n');
+  assert.equal(shared.entries.length, 0);
+  assert.ok(shared.errors.some((e) => e.code === 'conflicting_fields' && /shared_folder/.test(e.params.fields)));
+
+  // Longitudes y formato de campos: no se truncan en silencio.
+  const tooLong = I.parseCsvText('name,url,username,password,folder\n' + 'A'.repeat(121) + ',https://x.com,u,p,' + 'F'.repeat(41) + '\n');
+  assert.equal(tooLong.entries.length, 0);
+  assert.ok(tooLong.errors.some((e) => e.code === 'too_long' && e.field === 'name'));
+  assert.ok(tooLong.errors.some((e) => e.code === 'too_long' && e.field === 'folder'));
+  const badFavorite = I.parseCsvText('name,url,username,password,favorite\nA,https://x.com,u,p,talvez\n');
+  assert.equal(badFavorite.entries.length, 0);
+  assert.ok(badFavorite.errors.some((e) => e.code === 'invalid_favorite'));
+  const badExpiryPair = I.parseCsvText('name,cardnumber,exp_month,exp_year\nVisa,4111111111111111,13,28\n');
+  assert.equal(badExpiryPair.entries.length, 0);
+  assert.ok(badExpiryPair.errors.some((e) => e.code === 'invalid_expiry_month'));
+  const mismatch = I.parseCsvText('name,cardnumber,exp_month,exp_year,expirydate\nVisa,4111111111111111,12,2028,11/2028\n');
+  assert.equal(mismatch.entries.length, 0);
+  assert.ok(mismatch.errors.some((e) => e.code === 'expiry_mismatch'));
+
+  // CSV mal formado.
+  const unclosed = I.parseCsvText('name,url,username,password\n"A,https://x.com,u,p\n');
+  assert.equal(unclosed.ok, false);
+  assert.match(unclosed.error, /comillas sin cerrar/);
+
+  // JSON: estructura, campos, papelera y carpetas.
+  const goodJson = I.parseJsonText(JSON.stringify([{ type: 'password', title: 'X', url: 'https://x.com', username: 'u', password: 'p' }]));
+  assert.equal(goodJson.errors.length, 0);
+  assert.equal(goodJson.entries.length, 1);
+  const badJson = I.parseJsonText(JSON.stringify([
+    { type: 'password', title: 'X', url: 'bad url', username: 'u', password: '' },
+    { type: 'card', title: 'C', cardNumber: '1234' },
+    { type: 'unknown', title: 'T' },
+    { type: 'password', title: 'Extra', username: 'u', password: 'p', algoRaro: 'dato' },
+    null,
+  ]));
+  assert.equal(badJson.ok, true);
+  assert.equal(badJson.entries.length, 0);
+  const jcodes = badJson.errors.map((e) => e.code);
+  for (const c of ['invalid_url', 'missing_password', 'invalid_card_number', 'unknown_type', 'conflicting_fields', 'invalid_entry_object']) assert.ok(jcodes.includes(c), c);
+  const badTrash = I.parseJsonText(JSON.stringify({ entries: [], trash: [{ type: 'note', notes: '   ' }], folders: 'no-lista' }));
+  assert.ok(badTrash.errors.some((e) => e.code === 'invalid_trash' || e.code === 'invalid_folders'));
+  assert.ok(badTrash.errors.some((e) => e.code === 'empty_note' && e.context === 'trash'));
+  const badFolders = I.parseJsonText(JSON.stringify({ entries: [], folders: [''] }));
+  assert.ok(badFolders.errors.some((e) => e.code === 'invalid_folders'));
+  // La exportación propia (con campos derivados) sigue siendo válida.
+  const own = await (async () => {
+    const t = makeEnv();
+    const a = VP.createVaultActions(t.env);
+    await a.setup({ passphrase: MASTER });
+    await a.saveEntry({ type: 'card', title: 'Visa', cardNumber: '4111111111111111', cvv: '123', expMonth: '12', expYear: '2028', folder: 'F' });
+    await a.saveEntry({ type: 'document', title: 'DNI', documentNumber: 'X123', fileName: 'a.txt', fileData: 'data:text/plain;base64,SG9sYQ==' });
+    return await a.exportData();
+  })();
+  const ownJson = I.parseJsonText(JSON.stringify(own));
+  assert.equal(ownJson.errors.length, 0, JSON.stringify(ownJson.errors));
+  assert.equal(ownJson.entries.length, own.entries.length);
 });
 
 await test('importar Excel .xlsx: plantilla, exportación y lectura de hojas compartidas/ocultas', async () => {
@@ -1552,13 +1659,20 @@ await test('importEntries: importa todos los tipos, conserva carpetas, deduplica
     { type: 'note', title: 'Nota', notes: 'contenido', folder: 'Personal' },
     { type: 'contact', title: 'Ada', contactName: 'Ada Lovelace', email: 'ada@example.com', phone: '+56 9 1234' },
     { type: 'document', title: 'DNI', documentNumber: 'X123', folder: 'Docs' },
+  ];
+  // Un lote con errores se rechaza completo y no altera la bóveda.
+  const before = (await a.list({})).entries.length;
+  const invalid = await a.importEntries({ entries: batch.concat([
     { type: 'card', title: 'Mala', cardNumber: '1234' }, // inválida
     { type: 'note', title: 'Vacía', notes: '   ' }, // inválida
-  ];
+  ]) });
+  assert.equal(invalid.ok, false);
+  assert.ok(Array.isArray(invalid.errors) && invalid.errors.length >= 2);
+  assert.equal((await a.list({})).entries.length, before, 'no debe importar nada si hay errores');
   const r = await a.importEntries({ entries: batch });
   assert.equal(r.ok, true);
   assert.equal(r.added, 5);
-  assert.equal(r.skipped, 3);
+  assert.equal(r.skipped, 1);
   assert.equal(r.total, 6);
   const list = await a.list({});
   assert.equal(list.stats.byType.password, 2);
@@ -1576,7 +1690,7 @@ await test('importEntries: importa todos los tipos, conserva carpetas, deduplica
   // reimportar el mismo lote no duplica
   const again = await a.importEntries({ entries: batch });
   assert.equal(again.added, 0);
-  assert.equal(again.skipped, 8);
+  assert.equal(again.skipped, 6);
   // reemplazar deja solo el lote nuevo
   const rep = await a.importEntries({ entries: [{ type: 'password', title: 'Solo', url: 'https://solo.com', username: 's', password: 'p' }], replace: true });
   assert.equal(rep.ok, true);

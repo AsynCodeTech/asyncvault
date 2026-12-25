@@ -533,3 +533,25 @@ dialog.import-dlg { width: min(660px, calc(100vw - 28px)); }
 .import-warn { margin: 8px 0 0; font-size: 12px; color: var(--warn-text); }
 .import-replace { width: 100%; margin-top: 12px; justify-content: space-between; padding: 9px 12px; }
 .import-replace span { font-size: 12.5px !important; }
+
+.import-errors, .import-warnings {
+  margin-top: 10px;
+  border-radius: 11px;
+  padding: 10px 12px;
+  border: 1px solid rgba(220, 38, 38, .28);
+  background: rgba(220, 38, 38, .06);
+  color: var(--rose-700, #b42318);
+  font-size: 12.3px;
+}
+.import-warnings {
+  border-color: rgba(232, 163, 31, .35);
+  background: rgba(232, 163, 31, .09);
+  color: var(--warn-text, #8a5a00);
+}
+.import-errors strong, .import-warnings strong { display: block; font-size: 12.5px; margin-bottom: 5px; }
+.import-errors ul, .import-warnings ul {
+  margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px;
+  max-height: 180px; overflow-y: auto;
+}
+.import-errors li, .import-warnings li { line-height: 1.45; word-break: break-word; }
+.import-errors li.import-more, .import-warnings li.import-more { list-style: none; margin-left: -14px; opacity: .8; }

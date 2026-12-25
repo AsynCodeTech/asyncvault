@@ -1624,6 +1624,14 @@ await step('panel: exportar Excel/CSV, descargar plantillas e importar CSV y XLS
   assert.match(await panel.textContent('#import-confirm'), /Import 1 item/);
   assert.match(await panel.textContent('#import-status'), /1 item ready to import\./);
   assert.doesNotMatch(await panel.textContent('#import-preview'), /Contraseña/);
+  // Un archivo con errores bloquea la importación y muestra el detalle en inglés.
+  await panel.setInputFiles('#import-file', { name: 'bad.csv', mimeType: 'text/csv', buffer: Buffer.from('name,cardnumber\nMala,4111111111111112\n', 'utf8') });
+  await panel.waitForFunction(() => { const e = document.querySelector('.import-errors'); return e && /Validation errors/.test(e.textContent || ''); }, null, { timeout: 8000 });
+  assert.equal(await panel.isDisabled('#import-confirm'), true, 'con errores no se puede importar');
+  const badEn = await panel.textContent('#import-preview');
+  assert.match(badEn, /Row 2 · cardnumber/);
+  assert.match(badEn, /Luhn/);
+  assert.doesNotMatch(badEn, /(Errores de validación|Fila 2|no pasa la verificación)/);
   await panel.click('dialog.import-dlg [data-act="cancel"]');
   await panel.waitForSelector('dialog.import-dlg', { state: 'detached' });
   // Volvemos al español para el resto de la prueba.
@@ -1720,6 +1728,34 @@ await step('panel: exportar Excel/CSV, descargar plantillas e importar CSV y XLS
   assert.equal(det.entry.cvv, '321');
   assert.equal(det.entry.expMonth, '11');
   assert.equal(det.entry.expYear, '2029');
+
+  // Validación estricta: CSV inválido y JSON inválido se muestran con detalle y no importan nada.
+  const countBeforeBad = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'vp:list', query: '', category: 'all' }))).entries.length;
+  await panel.click('.nav-item[data-view="settings"]');
+  await panel.waitForSelector('[data-act="open-import"]');
+  await panel.click('[data-act="open-import"]');
+  await panel.waitForSelector('dialog.import-dlg[open]');
+  await panel.setInputFiles('#import-file', { name: 'bad.csv', mimeType: 'text/csv', buffer: Buffer.from('name,cardnumber\nTarjeta rota,4111111111111112\n', 'utf8') });
+  await panel.waitForFunction(() => { const e = document.querySelector('.import-errors'); return e && /Luhn/.test(e.textContent || ''); }, null, { timeout: 8000 });
+  assert.equal(await panel.isDisabled('#import-confirm'), true, 'el CSV con errores no debe poder importarse');
+  assert.match(await panel.textContent('#import-preview'), /Errores de validación/);
+  assert.match(await panel.textContent('#import-preview'), /Fila 2 · cardnumber/);
+  assert.match(await panel.textContent('#import-status'), /1 error de validación/);
+  await panel.setInputFiles('#import-file', { name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ entries: [{ type: 'password', title: 'JSON roto', url: 'no es url', username: 'u', password: '' }], folders: 'no-lista' }), 'utf8') });
+  await panel.waitForFunction(() => { const p = document.getElementById('import-preview'); return p && /Elemento 1/.test(p.textContent || '') && document.querySelector('.import-errors'); }, null, { timeout: 8000 });
+  assert.equal(await panel.isDisabled('#import-confirm'), true, 'el JSON con errores no debe poder importarse');
+  assert.match(await panel.textContent('#import-preview'), /Faltan la contraseña|Falta la contraseña/);
+  // Defensa en profundidad: el background rechaza lotes inválidos aunque no pasen por el panel.
+  const directBad = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'vp:import-data', entries: [{ type: 'card', title: 'Mala', cardNumber: '1234' }] }));
+  assert.equal(directBad.ok, false);
+  assert.ok(Array.isArray(directBad.errors) && directBad.errors.length > 0);
+  const directJsonBad = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'vp:import', text: JSON.stringify([{ type: 'password', title: 'X', username: 'u', password: '' }]) }));
+  assert.equal(directJsonBad.ok, false);
+  assert.ok(Array.isArray(directJsonBad.errors) && directJsonBad.errors.length > 0);
+  const countAfterBad = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'vp:list', query: '', category: 'all' }))).entries.length;
+  assert.equal(countAfterBad, countBeforeBad, 'ninguna importación inválida debe modificar la bóveda');
+  await panel.click('dialog.import-dlg [data-act="cancel"]');
+  await panel.waitForSelector('dialog.import-dlg', { state: 'detached' });
 });
 
 await step('sin errores de consola no controlados', async () => {

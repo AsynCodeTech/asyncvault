@@ -1,12 +1,12 @@
 // Genera background.js autocontenido (sin importScripts ni módulos ES):
-// concatena lib/util.js, lib/crypto.js, lib/vault.js, lib/cloud.js y background.core.js.
+// concatena lib/util.js, lib/crypto.js, lib/import.js, lib/vault.js, lib/cloud.js y background.core.js.
 // Ejecutar tras cambiar lib/*.js o background.core.js:  node scripts/build-background.mjs
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const parts = ['lib/util.js', 'lib/crypto.js', 'lib/vault.js', 'lib/cloud.js', 'background.core.js'];
+const parts = ['lib/util.js', 'lib/crypto.js', 'lib/import.js', 'lib/vault.js', 'lib/cloud.js', 'background.core.js'];
 const header = `/* AsyncVault · service worker autocontenido.
  * GENERADO por scripts/build-background.mjs: no editar a mano; editar
  * background.core.js o lib/*.js y volver a ejecutar el script.
