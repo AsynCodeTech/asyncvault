@@ -1595,6 +1595,90 @@
     totp: 1000, customFields: 4000,
   };
 
+  // Campos que se pueden asignar manualmente en el asistente de mapeo.
+  // Cada uno indica los tipos a los que pertenece y el máximo de caracteres
+  // que admite el modelo de AsyncVault (mismo límite que `cleanEntry`).
+  const MAP_FIELDS = [
+    { key: 'title', label: 'Nombre', labelEn: 'Name', types: ['password', 'note', 'card', 'contact', 'passkey', 'document'], max: LIMITS.title },
+    { key: 'url', label: 'Sitio web (URL)', labelEn: 'Website (URL)', types: ['password', 'passkey'], max: LIMITS.url },
+    { key: 'username', label: 'Usuario o correo', labelEn: 'Username or email', types: ['password', 'passkey'], max: LIMITS.username },
+    { key: 'password', label: 'Contraseña', labelEn: 'Password', types: ['password'], max: LIMITS.password },
+    { key: 'notes', label: 'Nota', labelEn: 'Note', types: ['password', 'note', 'card', 'contact', 'passkey', 'document'], max: LIMITS.notes, maxFor: { note: LIMITS.noteContent } },
+    { key: 'folder', label: 'Carpeta', labelEn: 'Folder', types: ['password', 'note', 'card', 'contact', 'passkey', 'document'], max: LIMITS.folder },
+    { key: 'shared_folder', label: 'Carpeta compartida (si no hay carpeta)', labelEn: 'Shared folder (if no folder)', types: ['password', 'note', 'card', 'contact', 'passkey', 'document'], max: LIMITS.folder },
+    { key: 'favorite', label: 'Favorito', labelEn: 'Favorite', types: ['password', 'note', 'card', 'contact', 'passkey', 'document'], max: 20 },
+    { key: 'cardholder', label: 'Titular de la tarjeta', labelEn: 'Cardholder', types: ['card'], max: LIMITS.cardholder },
+    { key: 'cardnumber', label: 'Número de tarjeta', labelEn: 'Card number', types: ['card'], max: 40 },
+    { key: 'cvc', label: 'CVC / CVV', labelEn: 'CVC / CVV', types: ['card'], max: 8 },
+    { key: 'expirydate', label: 'Caducidad (MM/AAAA)', labelEn: 'Expiry (MM/YYYY)', types: ['card'], max: 20 },
+    { key: 'expmonth', label: 'Mes de caducidad (01–12)', labelEn: 'Expiry month (01–12)', types: ['card'], max: 10 },
+    { key: 'expyear', label: 'Año de caducidad', labelEn: 'Expiry year', types: ['card'], max: 10 },
+    { key: 'contact_name', label: 'Nombre completo (contacto)', labelEn: 'Full name (contact)', types: ['contact'], max: LIMITS.contactName },
+    { key: 'email', label: 'Correo del contacto', labelEn: 'Contact email', types: ['contact'], max: LIMITS.email },
+    { key: 'phone', label: 'Teléfono', labelEn: 'Phone', types: ['contact'], max: LIMITS.phone },
+    { key: 'company', label: 'Empresa', labelEn: 'Company', types: ['contact'], max: LIMITS.company },
+    { key: 'address', label: 'Dirección', labelEn: 'Address', types: ['contact'], max: LIMITS.address },
+    { key: 'address2', label: 'Dirección 2', labelEn: 'Address line 2', types: ['contact'], max: 300 },
+    { key: 'city', label: 'Ciudad', labelEn: 'City', types: ['contact'], max: 300 },
+    { key: 'zipcode', label: 'Código postal', labelEn: 'Postal code', types: ['contact'], max: 300 },
+    { key: 'country', label: 'País', labelEn: 'Country', types: ['contact'], max: 300 },
+    { key: 'state', label: 'Región o estado', labelEn: 'State or region', types: ['contact'], max: 300 },
+    { key: 'totp', label: 'Secreto TOTP (se guarda en la nota)', labelEn: 'TOTP secret (kept in the note)', types: ['password', 'note', 'card', 'contact', 'passkey', 'document'], max: LIMITS.totp },
+    { key: 'custom_fields', label: 'Campos extra (se guardan en la nota)', labelEn: 'Extra fields (kept in the note)', types: ['password', 'note', 'card', 'contact', 'passkey', 'document'], max: LIMITS.customFields },
+    { key: 'credential_id', label: 'ID de passkey', labelEn: 'Passkey ID', types: ['passkey'], max: LIMITS.credentialId },
+    { key: 'public_key', label: 'Clave pública', labelEn: 'Public key', types: ['passkey'], max: LIMITS.publicKey },
+    { key: 'private_key', label: 'Clave privada', labelEn: 'Private key', types: ['passkey'], max: LIMITS.privateKey },
+    { key: 'rp_id', label: 'RP ID', labelEn: 'RP ID', types: ['passkey'], max: LIMITS.rpId },
+    { key: 'document_type', label: 'Tipo de documento', labelEn: 'Document type', types: ['document'], max: LIMITS.documentType },
+    { key: 'document_number', label: 'Número de documento', labelEn: 'Document number', types: ['document'], max: LIMITS.documentNumber },
+    { key: 'document_holder', label: 'Titular del documento', labelEn: 'Document holder', types: ['document'], max: LIMITS.documentHolder },
+    { key: 'document_expiry', label: 'Caducidad del documento', labelEn: 'Document expiry', types: ['document'], max: LIMITS.documentExpiry },
+    { key: 'document_issuer', label: 'Organismo emisor', labelEn: 'Issuing authority', types: ['document'], max: LIMITS.documentIssuer },
+    { key: 'file_name', label: 'Nombre del archivo', labelEn: 'File name', types: ['document'], max: LIMITS.fileName },
+  ];
+
+  // Etiquetas fijas que el asistente muestra como campos que AsyncVault necesita.
+  const MAP_FIELD_LABELS = {
+    title: ['Nombre del elemento', 'Item name'],
+    url: ['Sitio web (URL)', 'Website (URL)'],
+    username: ['Usuario o correo', 'Username or email'],
+    password: ['Contraseña', 'Password'],
+    notes: ['Nota', 'Note'],
+    folder: ['Carpeta', 'Folder'],
+    shared_folder: ['Carpeta compartida (si no hay carpeta)', 'Shared folder (if no folder)'],
+    favorite: ['Favorito', 'Favorite'],
+    cardholder: ['Titular de la tarjeta', 'Cardholder'],
+    cardnumber: ['Número de tarjeta', 'Card number'],
+    cvc: ['CVC / CVV', 'CVC / CVV'],
+    expirydate: ['Caducidad (MM/AAAA)', 'Expiry (MM/YYYY)'],
+    expmonth: ['Mes de caducidad (01–12)', 'Expiry month (01–12)'],
+    expyear: ['Año de caducidad', 'Expiry year'],
+    contact_name: ['Nombre completo (contacto)', 'Full name (contact)'],
+    email: ['Correo del contacto', 'Contact email'],
+    phone: ['Teléfono', 'Phone'],
+    company: ['Empresa', 'Company'],
+    address: ['Dirección', 'Address'],
+    address2: ['Dirección 2', 'Address line 2'],
+    city: ['Ciudad', 'City'],
+    zipcode: ['Código postal', 'Postal code'],
+    country: ['País', 'Country'],
+    state: ['Región o estado', 'State or region'],
+    totp: ['Secreto TOTP (se guarda en la nota)', 'TOTP secret (kept in the note)'],
+    custom_fields: ['Campos extra (se guardan en la nota)', 'Extra fields (kept in the note)'],
+    credential_id: ['ID de passkey', 'Passkey ID'],
+    public_key: ['Clave pública', 'Public key'],
+    private_key: ['Clave privada', 'Private key'],
+    rp_id: ['RP ID', 'RP ID'],
+    document_type: ['Tipo de documento', 'Document type'],
+    document_number: ['Número de documento', 'Document number'],
+    document_holder: ['Titular del documento', 'Document holder'],
+    document_expiry: ['Caducidad del documento', 'Document expiry'],
+    document_issuer: ['Organismo emisor', 'Issuing authority'],
+    file_name: ['Nombre del archivo', 'File name'],
+  };
+
+  const MAP_FIELD_BY_KEY = new Map(MAP_FIELDS.map((f) => [f.key, f]));
+
   const ISSUE_TEXT = {
     duplicate_column: {
       es: (p) => `La columna "${p.canonical}" aparece más de una vez (${p.names}). Deja solo una para evitar datos ambiguos.`,
@@ -1603,6 +1687,10 @@
     unknown_columns: {
       es: (p) => `Columnas no reconocidas (sin datos en las filas): ${p.names}.`,
       en: (p) => `Unrecognized columns (no data in the rows): ${p.names}.`,
+    },
+    ignored_columns: {
+      es: (p) => `Columnas con datos que elegiste no importar: ${p.names}.`,
+      en: (p) => `Columns with data that you chose not to import: ${p.names}.`,
     },
     unknown_column_data: {
       es: (p) => `La fila tiene datos en columnas no reconocidas: ${p.names}. Asigna esas columnas a un campo válido o retíralas.`,
@@ -1898,7 +1986,6 @@
       const index = map.get(key);
       return index != null && txt(row[index]) !== '';
     };
-
     let title = fieldValue('name', 'title', LIMITS.title);
     let url = fieldValue('url', 'url', LIMITS.url);
     let username = fieldValue('username', 'username', LIMITS.username);
@@ -2149,7 +2236,34 @@
   function entriesFromRows(rows, opts = {}) {
     const list = Array.isArray(rows) ? rows : [];
     if (list.length > MAX_IMPORT_ROWS) return { ok: false, error: 'El archivo tiene demasiadas filas (máximo ' + MAX_IMPORT_ROWS + ').' };
-    const header = findHeaderRow(list);
+    const custom = opts && opts.customMap ? opts.customMap : null;
+    const hasCustomMap = !!(custom && Object.keys(custom).length);
+    const ignoredCols = [];
+    let header = hasCustomMap ? null : findHeaderRow(list);
+    if (hasCustomMap) {
+      // Mapeo manual del asistente: cada columna del archivo se asigna al
+      // campo elegido por la persona, "type", "ignore" (no se carga) o "omit".
+      // No se exige que el encabezado sea reconocido: la persona lo decide.
+      let hi = Math.max(0, Number(opts.headerIndex) || 0);
+      if (!(list[hi] || []).some((c) => txt(c))) {
+        hi = list.findIndex((r) => (r || []).some((c) => txt(c)));
+        if (hi < 0) return { ok: false, code: 'no_header', error: 'No se reconoció la fila de encabezados. Descarga la plantilla e incluye columnas como name, url, username, password, note o folder.' };
+      }
+      const headerRow = list[hi] || [];
+      const width = headerRow.length;
+      const map = new Map();
+      const unknownColumns = [];
+      for (let c = 0; c < width; c++) {
+        const colName = txt(headerRow[c]);
+        const key = custom[c] != null ? String(custom[c]) : 'omit';
+        if (key === 'ignore') { ignoredCols.push(c); continue; }
+        if (key === 'omit' || key === '') { unknownColumns.push({ name: colName || `columna ${c + 1}`, index: c }); continue; }
+        if (key !== 'type' && !MAP_FIELD_BY_KEY.has(key)) { unknownColumns.push({ name: colName || `columna ${c + 1}`, index: c }); continue; }
+        if (!map.has(key)) map.set(key, c);
+        else unknownColumns.push({ name: colName || `columna ${c + 1}`, index: c });
+      }
+      header = { index: hi, map, recognized: map.size, duplicates: [], unknownColumns, headerRaw: headerRow };
+    }
     if (!header) return { ok: false, code: 'no_header', error: 'No se reconoció la fila de encabezados. Descarga la plantilla e incluye columnas como name, url, username, password, note o folder.' };
     if (header.duplicates.length) {
       // Con columnas duplicadas no se puede saber qué valor corresponde; se bloquea
@@ -2176,7 +2290,9 @@
 
     const headers = (list[header.index] || []).map((h) => txt(h)).filter(Boolean);
     const mappedSet = new Set(header.map.values());
-    const unknownSet = new Set(header.unknownColumns.map((c) => c.index));
+    const unknownSet = new Set(hasCustomMap ? [] : header.unknownColumns.map((c) => c.index));
+    const ignoredWithData = new Set();
+    const headerWidth = (header.headerRaw || []).length;
     const entries = [];
     let skipped = 0;
     let errorRows = 0;
@@ -2199,6 +2315,14 @@
         if (txt(row[c]) === '') continue;
         const headerName = txt((header.headerRaw || [])[c]);
         if (mappedSet.has(c)) continue;
+        if (hasCustomMap) {
+          if (ignoredCols.includes(c)) { ignoredWithData.add(c); continue; }
+          const u = header.unknownColumns.find((x) => x.index === c);
+          if (u) unknownData.push(u.name || c + 1);
+          else if (c >= headerWidth) blankHeaderData.push(c + 1);
+          else unknownData.push(headerName || c + 1);
+          continue;
+        }
         if (unknownSet.has(c)) unknownData.push(unknownSet.has(c) ? (header.unknownColumns.find((u) => u.index === c) || {}).name || c + 1 : c + 1);
         else if (!headerName) blankHeaderData.push(c + 1);
         else blankHeaderData.push(c + 1);
@@ -2233,10 +2357,36 @@
       for (const w of r.warnings) warnings.push(withMeta(w, { row: i + 1 }));
       entries.push(r.entry);
     }
+    if (ignoredWithData.size) {
+      const names = [...ignoredWithData].map((c) => txt((header.headerRaw || [])[c]) || `columna ${c + 1}`);
+      addWarning('ignored_columns', { names: joinNames(names) }, { row: header.index + 1 });
+    }
     return { ok: true, headers, entries, skipped, errorRows, totalRows, errors, warnings, format: 'csv' };
   }
 
-  function entriesFromSheets(sheets) {
+  // Campos obligatorios por tipo (grupos "al menos uno de"). Se usan en el
+  // asistente de mapeo para explicar qué falta antes de importar.
+  const REQUIRED_ANY = {
+    password: [['password']],
+    note: [['notes']],
+    card: [['cardnumber']],
+    contact: [['contact_name', 'email', 'phone']],
+    passkey: [['credential_id']],
+    document: [['title', 'document_number', 'document_holder', 'file_name']],
+  };
+  const REQUIRED_FIELDS = Object.fromEntries(Object.entries(REQUIRED_ANY).map(([t, groups]) => [t, groups.flat()]));
+
+  // Campos recomendados (no obligatorios) por tipo, para el paso 2 del asistente.
+  const SUGGESTED_FIELDS = {
+    password: ['title', 'url', 'username', 'password', 'notes', 'folder'],
+    note: ['title', 'notes', 'folder'],
+    card: ['title', 'cardholder', 'cardnumber', 'cvc', 'expirydate', 'notes', 'folder'],
+    contact: ['title', 'contact_name', 'email', 'phone', 'company', 'address', 'notes', 'folder'],
+    passkey: ['title', 'url', 'username', 'credential_id', 'public_key', 'private_key', 'rp_id', 'folder'],
+    document: ['title', 'document_type', 'document_number', 'document_holder', 'document_expiry', 'document_issuer', 'file_name', 'notes', 'folder'],
+  };
+
+  function entriesFromSheets(sheets, opts) {
     let entries = [];
     let skipped = 0;
     let errorRows = 0;
@@ -2245,9 +2395,13 @@
     let recognizedSheets = 0;
     const errors = [];
     const warnings = [];
+    const sheetOpts = (opts && opts.sheets) || {};
     for (const sheet of sheets || []) {
       const name = (sheet && sheet.name) || '';
-      const r = entriesFromRows((sheet && sheet.rows) || [], { sheet: name });
+      const cfg = sheetOpts[name] || {};
+      if (cfg.skip) continue;
+      const custom = cfg.map && Object.keys(cfg.map).length ? cfg.map : null;
+      const r = entriesFromRows((sheet && sheet.rows) || [], { sheet: name, customMap: custom, headerIndex: cfg.headerIndex || 0 });
       if (!r.ok) {
         if (r.code === 'no_header') {
           const rows = (sheet && sheet.rows) || [];
@@ -2735,25 +2889,25 @@
     return bytes && bytes.length >= 4 && bytes[0] === 0xD0 && bytes[1] === 0xCF && bytes[2] === 0x11 && bytes[3] === 0xE0;
   }
 
-  async function parseXlsxBytes(bytes) {
+  async function parseXlsxBytes(bytes, opts) {
     const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
     if (u8.length > MAX_IMPORT_BYTES) return { ok: false, error: 'El archivo supera el tamaño máximo de 15 MB.' };
     if (isOldXls(u8)) return { ok: false, error: 'El formato .xls antiguo no es compatible. Guarda el archivo como Excel .xlsx o CSV.' };
     if (!isZipBytes(u8)) return { ok: false, error: 'El archivo no es un Excel .xlsx válido.' };
     try {
       const sheets = await parseXlsx(u8);
-      const res = entriesFromSheets(sheets);
+      const res = entriesFromSheets(sheets, opts);
       return Object.assign({ sheets: sheets.map((s) => s.name) }, res);
     } catch (err) {
       return { ok: false, error: (err && err.message) || 'No se pudo leer el Excel.' };
     }
   }
 
-  function parseCsvText(text) {
+  function parseCsvText(text, opts) {
     if (String(text == null ? '' : text).length > MAX_IMPORT_BYTES) return { ok: false, error: 'El archivo supera el tamaño máximo de 15 MB.' };
     try {
       const rows = parseCsv(text);
-      const res = entriesFromRows(rows);
+      const res = entriesFromRows(rows, opts);
       return Object.assign({ format: 'csv' }, res);
     } catch (err) {
       return { ok: false, error: (err && err.message) || 'No se pudo leer el CSV.' };
@@ -2761,12 +2915,162 @@
   }
 
   /* ---------------------------------------------------------------- */
+  /* Asistente de mapeo (paso 1: tipo por columna; paso 2: campos)     */
+  /* ---------------------------------------------------------------- */
+  const TYPE_INFERENCE_KEYS = {
+    password: ['password'],
+    note: ['password'],
+    card: ['cardnumber', 'cardholder', 'cvc', 'expirydate', 'expmonth', 'expyear'],
+    contact: ['contact_name', 'email', 'phone', 'address', 'company', 'city', 'country', 'state', 'zipcode'],
+    passkey: ['credential_id', 'public_key', 'private_key', 'rp_id'],
+    document: ['document_type', 'document_number', 'document_holder', 'document_expiry', 'document_issuer', 'file_name'],
+  };
+
+  function cellPreview(value, max = 44) {
+    const s = txt(value).replace(/\s+/g, ' ');
+    if (!s) return '';
+    return s.length > max ? s.slice(0, max - 1) + '…' : s;
+  }
+
+  /** Normaliza un análisis de hoja para la UI: columnas no vacías, muestra de valores y sugerencias. */
+  function analyzeMatrix(rows, sheetName) {
+    const list = Array.isArray(rows) ? rows : [];
+    let headerIdx = findHeaderRow(list);
+    if (!headerIdx) {
+      // Sin encabezados reconocidos, el asistente igualmente debe poder mostrar
+      // el archivo: se supone que la primera fila con más celdas es la cabecera.
+      let best = -1;
+      let bestCells = 0;
+      for (let i = 0; i < Math.min(list.length, 10); i++) {
+        const cells = (list[i] || []).filter((c) => txt(c) !== '').length;
+        if (cells > bestCells) { bestCells = cells; best = i; }
+      }
+      if (best < 0) return null;
+      headerIdx = { index: best };
+    }
+    const headerRow = list[headerIdx.index] || [];
+    const width = headerRow.length;
+    const columns = [];
+    for (let c = 0; c < width; c++) {
+      const name = txt(headerRow[c]);
+      const key = ALIAS_MAP.get(normHeader(name)) || '';
+      const samples = [];
+      let nonEmpty = 0;
+      for (let i = headerIdx.index + 1; i < list.length; i++) {
+        const v = txt((list[i] || [])[c]);
+        if (!v) continue;
+        nonEmpty++;
+        if (samples.length < 3) samples.push(cellPreview(v));
+      }
+      if (!name && nonEmpty === 0) continue;
+      columns.push({ index: c, name: name || '', suggested: key, samples, nonEmpty });
+    }
+    const mappedKeys = new Set(columns.map((c) => c.suggested).filter(Boolean));
+    // Tipo inferido con la misma regla que usa la importación, sobre una hoja
+    // de muestra para saber qué bloque es de contraseñas, tarjetas, etc.
+    const guessed = {};
+    for (const t of ENTRY_TYPES) guessed[t] = false;
+    // Cada columna reconocida «vota» por los tipos a los que pertenece.
+    const votes = {};
+    for (const t of ENTRY_TYPES) votes[t] = 0;
+    for (const col of columns) {
+      if (!col.suggested) continue;
+      for (const t of ENTRY_TYPES) {
+        if ((TYPE_INFERENCE_KEYS[t] || []).includes(col.suggested)) votes[t]++;
+      }
+    }
+    for (const t of ENTRY_TYPES) guessed[t] = votes[t] > 0;
+    return {
+      name: sheetName || '', headerIndex: headerIdx.index, header: columns.map((c) => c.name),
+      columns, recognized: headerIdx.recognized || 0, guessed,
+      assumedHeader: headerIdx.recognized == null,
+    };
+  }
+
+  async function analyzeXlsx(bytes) {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+    if (u8.length > MAX_IMPORT_BYTES) return { ok: false, error: 'El archivo supera el tamaño máximo de 15 MB.' };
+    if (isOldXls(u8)) return { ok: false, error: 'El formato .xls antiguo no es compatible. Guarda el archivo como Excel .xlsx o CSV.' };
+    if (!isZipBytes(u8)) return { ok: false, error: 'El archivo no es un Excel .xlsx válido.' };
+    try {
+      const sheets = await parseXlsx(u8);
+      const out = [];
+      for (const sheet of sheets) {
+        const a = analyzeMatrix(sheet.rows, sheet.name);
+        if (a) out.push(a);
+      }
+      if (!out.length) return { ok: false, code: 'no_header', error: 'No se reconoció la fila de encabezados. Descarga la plantilla e incluye columnas como name, url, username, password, note o folder.' };
+      return { ok: true, sheets: out };
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || 'No se pudo leer el Excel.' };
+    }
+  }
+
+  function analyzeCsv(text) {
+    if (String(text == null ? '' : text).length > MAX_IMPORT_BYTES) return { ok: false, error: 'El archivo supera el tamaño máximo de 15 MB.' };
+    try {
+      const rows = parseCsv(text);
+      const a = analyzeMatrix(rows, '');
+      if (!a) return { ok: false, code: 'no_header', error: 'No se reconoció la fila de encabezados. Descarga la plantilla e incluye columnas como name, url, username, password, note o folder.' };
+      return { ok: true, format: 'csv', sheets: [a] };
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || 'No se pudo leer el CSV.' };
+    }
+  }
+
+  /** Paso 1 → paso 2: dado un tipo por columna ("omit", "type" o un campo), propone columnas y campos que faltan. */
+  function mapForType(columns, role, type) {
+    const colMap = {};
+    const filled = new Set();
+    const applicable = MAP_FIELDS.filter((f) => f.types.includes(type));
+    const applicableKeys = new Set(applicable.map((f) => f.key));
+    const isOmit = (r) => r === 'omit' || r === '';
+    const roleVals = Object.values(role || {}).filter((r) => !isOmit(r));
+    const untouched = roleVals.length === 0;
+    let assigned = 0;
+    for (const col of columns || []) {
+      const r = (role || {})[col.index];
+      // Columna sin tocar: si el encabezado se reconoce y el campo aplica a
+      // este tipo, se propone; si no, queda como "no se carga".
+      const eff = r === undefined || r === '' ? (col.suggested || 'omit') : r;
+      if (isOmit(eff)) continue;
+      if (eff === 'type') { colMap[col.index] = 'type'; continue; }
+      if (eff === 'ignore') continue;
+      if (!applicableKeys.has(eff)) continue;
+      if (filled.has(eff)) continue;
+      colMap[col.index] = eff;
+      filled.add(eff);
+      assigned++;
+    }
+    const required = (REQUIRED_FIELDS[type] || []).filter((k) => applicableKeys.has(k));
+    const suggested = (SUGGESTED_FIELDS[type] || []).filter((k) => applicableKeys.has(k));
+    // Columnas del tipo que quedaron sin asignar (se muestran como "no se carga").
+    const omitted = {};
+    for (const col of columns || []) {
+      const r = (role || {})[col.index];
+      if (r === 'omit' || r === 'ignore') omitted[col.index] = true;
+    }
+    const missingRequired = [];
+    for (const group of REQUIRED_ANY[type] || []) {
+      if (!group.some((k) => filled.has(k))) missingRequired.push(group[0]);
+    }
+    return {
+      type, colMap, filled: [...filled], required, suggested, omitted,
+      missingRequired,
+      missingSuggested: suggested.filter((k) => !filled.has(k)),
+      untouched,
+    };
+  }
+
+  /* ---------------------------------------------------------------- */
   /* API pública                                                       */
   /* ---------------------------------------------------------------- */
   const api = {
     TEMPLATE_HEADERS, MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, MAX_IMPORT_ENTRIES, ENTRY_TYPES,
+    MAP_FIELDS, MAP_FIELD_LABELS, MAP_FIELD_BY_KEY, REQUIRED_FIELDS, REQUIRED_ANY, SUGGESTED_FIELDS,
     parseCsv, buildCsv, parseXlsx, buildXlsx, unzip, zipStore, crc32,
     parseCsvText, parseXlsxBytes, parseJsonText, entriesFromRows, entriesFromSheets,
+    analyzeMatrix, analyzeCsv, analyzeXlsx, mapForType,
     validateEntries, validateStructuredEntry, formatIssue, luhnValid, isValidHttpishUrl,
     buildTemplateCsv, buildTemplateXlsx, buildExportCsv, buildExportXlsx,
     exportRows, entryToRow, parseExpiry, normHeader, decodeXml,

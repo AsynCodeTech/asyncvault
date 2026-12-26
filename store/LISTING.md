@@ -32,7 +32,7 @@ GUARDA TODO EN UN SOLO LUGAR
 - Contraseñas, passkeys, notas seguras, tarjetas, contactos y documentos cifrados, cada tipo en su propia sección.
 - Carpetas, favoritos, papelera con recuperación durante 30 días y generador de contraseñas seguras.
 - Adjunta documentos cifrados y expórtalos solo cuando tú lo pidas.
-- Importa y exporta en JSON, Excel (.xlsx) o CSV: plantillas descargables, formato NordPass y compatibilidad con exportaciones de Chrome, Bitwarden, LastPass, 1Password, KeePass y Dashlane. Antes de importar se validan encabezados, campos y datos (URL, correo, teléfono, tarjeta con Luhn, CVC, caducidad y longitudes): cualquier error se muestra con detalle y bloquea la importación completa.
+- Importa y exporta en JSON, Excel (.xlsx) o CSV: plantillas descargables, formato NordPass y compatibilidad con exportaciones de Chrome, Bitwarden, LastPass, 1Password, KeePass y Dashlane. Un asistente en 2 pasos te guía para elegir qué contiene cada columna y qué campos cargar, con opción «No se carga» para lo que no quieras importar. Antes de importar se validan encabezados, campos y datos (URL, correo, teléfono, tarjeta con Luhn, CVC, caducidad y longitudes): cualquier error se muestra con detalle y bloquea la importación completa.
 
 RELLENA TUS INICIOS DE SESIÓN
 - Cuando enfocas un campo de usuario o contraseña en una web, AsyncVault te muestra las credenciales guardadas para ese sitio y las rellena únicamente cuando pulsas «Rellenar».

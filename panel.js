@@ -2057,7 +2057,7 @@
     return html;
   }
 
-  /** Diálogo de importación: guía de formato, plantillas, vista previa y confirmación. */
+  /** Diálogo de importación con asistente de mapeo: paso 1 columnas, paso 2 campos, paso 3 confirmar. */
   function openImportDialog() {
     const dlg = document.createElement('dialog');
     dlg.className = 'dlg dlg-wide import-dlg';
@@ -2066,13 +2066,18 @@
       <div class="dlg-head">
         <div>
           <div class="dlg-title">Importar datos</div>
-          <p class="dlg-text" style="margin-top:3px">Sube un Excel (.xlsx), CSV o una copia JSON de AsyncVault. Se fusiona con lo que ya tienes y omite duplicados exactos.</p>
+          <p class="dlg-text" style="margin-top:3px">Sube un Excel (.xlsx), CSV o una copia JSON de AsyncVault. Te guiamos para indicar qué contiene cada columna y qué campos quieres cargar.</p>
         </div>
         <button class="icon-btn dlg-close" type="button" data-act="x" title="Cerrar" aria-label="Cerrar">${AppIcon('x', { size: 'action' })}</button>
       </div>
+      <div class="import-steps" id="import-steps" aria-hidden="true">
+        <span class="import-step on" data-step="1"><b>1</b> Elige qué columnas cargar</span>
+        <span class="import-step" data-step="2"><b>2</b> Marca los campos que necesitas</span>
+        <span class="import-step" data-step="3"><b>3</b> Revisa y confirma</span>
+      </div>
       <section class="import-guide">
         <div class="import-guide-head"><strong>Formato de la hoja</strong><span class="chip blue">Excel .xlsx · CSV</span></div>
-        <p>Usa las columnas de NordPass para pasar contraseñas, tarjetas, notas y contactos de otro gestor. Una fila por elemento; también se aceptan encabezados habituales en español e inglés y exportaciones de Chrome, Bitwarden, LastPass, 1Password, KeePass o Dashlane.</p>
+        <p>Puedes subir tu archivo tal cual, aunque tenga encabezados propios de otro gestor (NordPass, Chrome, Bitwarden, LastPass, 1Password, KeePass, Dashlane…). En el paso 1 marca qué columna es cada cosa y en el paso 2 revisa los campos que AsyncVault necesita. Lo que no tengas o no quieras cargar, déjalo como «No se carga».</p>
         <code class="import-cols" data-i18n-skip>${esc(columns)}</code>
         <ul class="import-rules">
           <li>password → contraseña; cardnumber → tarjeta; full_name, email o teléfono → contacto; solo note → nota segura.</li>
@@ -2092,6 +2097,7 @@
         <input type="file" id="import-file" class="sr-only" accept=".xlsx,.csv,.json,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
         <span class="import-filename" id="import-filename" data-i18n-skip></span>
       </div>
+      <div id="import-mapper"></div>
       <div class="import-status" id="import-status" role="status" aria-live="polite"></div>
       <div class="import-preview" id="import-preview"></div>
       <label class="toggle-row import-replace hidden" id="import-replace-row">
@@ -2115,17 +2121,30 @@
     const confirmBtn = $('#import-confirm');
     const replaceRow = $('#import-replace-row');
     const replaceCb = $('#import-replace');
+    const mapperEl = $('#import-mapper');
     let parsed = null;
     let busy = false;
+    let work = null;
+    let revalSeq = 0;
 
     const close = () => { try { dlg.close(); } catch { /* noop */ } dlg.remove(); };
     const setError = (msg) => { errorEl.textContent = msg || ''; };
     const setStatus = (msg) => { statusEl.textContent = msg || ''; };
-    const resetParsed = () => {
-      parsed = null; setError(''); previewEl.innerHTML = ''; confirmBtn.disabled = true;
-      confirmBtn.textContent = 'Importar';
-      replaceRow.classList.add('hidden'); replaceCb.checked = false;
-      replaceCb.disabled = false;
+    const L = (es, en) => (importLang() === 'en' ? en : es);
+    const setStep = (n) => {
+      dlg.querySelectorAll('#import-steps .import-step').forEach((el) => {
+        const s = Number(el.dataset.step);
+        el.classList.toggle('on', s === n);
+        el.classList.toggle('done', s < n);
+      });
+    };
+    const resetResults = () => {
+      parsed = null; setError(''); setStatus(''); previewEl.innerHTML = ''; confirmBtn.disabled = true;
+      confirmBtn.textContent = trText('Importar');
+      replaceRow.classList.add('hidden'); replaceCb.checked = false; replaceCb.disabled = false;
+    };
+    const resetWork = () => {
+      work = null; mapperEl.innerHTML = ''; resetResults(); setStep(1);
     };
 
     function renderValidationResult(res, meta) {
@@ -2159,8 +2178,275 @@
       return canImport;
     }
 
+    /* ---------------- asistente de mapeo ---------------- */
+    const TYPE_KEYS = ['password', 'card', 'contact', 'note', 'passkey', 'document'];
+    const TYPE_META = {
+      password: { label: 'Contraseña', labelEn: 'Password', icon: 'keyRound' },
+      card: { label: 'Tarjeta', labelEn: 'Card', icon: 'creditCard' },
+      contact: { label: 'Contacto', labelEn: 'Contact', icon: 'userRound' },
+      note: { label: 'Nota segura', labelEn: 'Secure note', icon: 'fileText' },
+      passkey: { label: 'Passkey', labelEn: 'Passkey', icon: 'fingerprint' },
+      document: { label: 'Documento', labelEn: 'Document', icon: 'fileText' },
+    };
+    const INSTRUCTION_SHEET_RE = /^(formato|formats?|instruc|ayuda|help|readme|l[eé]eme|gu[ií]a|notes?$)/i;
+    const typeLabel = (key) => { const t = TYPE_META[key]; return t ? L(t.label, t.labelEn) : key; };
+    const fieldLabel = (key) => {
+      const pair = window.VPImport && window.VPImport.MAP_FIELD_LABELS && window.VPImport.MAP_FIELD_LABELS[key];
+      if (pair) return L(pair[0], pair[1]);
+      return key;
+    };
+    const fieldMeta = (key) => (window.VPImport ? window.VPImport.MAP_FIELD_BY_KEY.get(key) : null);
+    const colLabel = (col) => (col && col.name ? col.name : L('Columna', 'Column') + ' ' + ((col ? col.index : 0) + 1));
+    const sampleOf = (col) => {
+      const s = (col && col.samples || []).filter(Boolean).join(' · ');
+      return s || L('(vacía)', '(empty)');
+    };
+    const isMappedField = (k) => !!(k && k !== 'type' && k !== 'ignore' && k !== 'omit' && fieldMeta(k));
+
+    const enabledSheets = () => (work ? work.sheets.filter((s) => s.enabled) : []);
+
+    /** Tipos de elemento a los que apunta el mapeo actual de una hoja. */
+    function sheetTypes(sheet) {
+      const fields = new Set();
+      for (const col of sheet.columns) if (isMappedField(sheet.map[col.index])) fields.add(sheet.map[col.index]);
+      const types = new Set();
+      for (const k of fields) {
+        if (k === 'email') continue; // ambiguo: usuario de contraseña o correo de contacto
+        const meta = fieldMeta(k);
+        if (meta && meta.types.length === 1) types.add(meta.types[0]);
+      }
+      if (!types.size) {
+        if (fields.has('email') && !fields.has('password') && !fields.has('username') && !fields.has('url')) types.add('contact');
+        else if (fields.has('password') || fields.has('username') || fields.has('url') || fields.has('email')) types.add('password');
+        else if (fields.has('notes')) types.add('note');
+        else types.add('password');
+      }
+      return TYPE_KEYS.filter((t) => types.has(t));
+    }
+
+    /** Columnas con datos que la persona dejó como «No se carga». */
+    function ignoredDataCols(sheet) {
+      return sheet.columns.filter((c) => sheet.map[c.index] === 'ignore' && (c.nonEmpty || 0) > 0);
+    }
+
+    function roleOptionsHtml(selected) {
+      const fieldOpt = (f) => `<option value="${f.key}" ${selected === f.key ? 'selected' : ''}>${esc(fieldLabel(f.key))}</option>`;
+      const common = window.VPImport.MAP_FIELDS.filter((f) => f.types.length > 1);
+      const groups = TYPE_KEYS.map((t) => {
+        const fields = window.VPImport.MAP_FIELDS.filter((f) => f.types.length === 1 && f.types.includes(t));
+        if (!fields.length) return '';
+        return `<optgroup label="${esc(typeLabel(t))}">${fields.map(fieldOpt).join('')}</optgroup>`;
+      }).join('');
+      return `<option value="omit" ${selected === 'omit' ? 'selected' : ''}>${esc(L('— Elige qué contiene esta columna —', '— Choose what this column contains —'))}</option>`
+        + `<option value="ignore" ${selected === 'ignore' ? 'selected' : ''}>${esc(L('No se carga (ignorar esta columna)', 'Do not import (ignore this column)'))}</option>`
+        + `<option value="type" ${selected === 'type' ? 'selected' : ''}>${esc(L('Tipo de elemento (password/card/note/contact/passkey/document)', 'Item type (password/card/note/contact/passkey/document)'))}</option>`
+        + `<optgroup label="${esc(L('Comunes', 'Common'))}">${common.map(fieldOpt).join('')}</optgroup>`
+        + groups;
+    }
+
+    function sheetPickerHtml() {
+      if (!work || work.sheets.length <= 1) return '';
+      return `<div class="map-sheets-pick"><span>${esc(L('Hojas a importar:', 'Sheets to import:'))}</span>`
+        + work.sheets.map((sheet) => `<label class="map-check"><input type="checkbox" class="map-sheet-on" data-key="${esc(sheet.key)}" ${sheet.enabled ? 'checked' : ''}><span data-i18n-skip>${esc(sheet.name)}</span></label>`).join('')
+        + '</div>';
+    }
+
+    function renderStep1() {
+      if (!work) return;
+      const sheetsHtml = work.sheets.map((sheet, si) => {
+        const picker = work.sheets.length > 1
+          ? `<label class="map-check map-sheet-toggle"><input type="checkbox" class="map-sheet-on" data-key="${esc(sheet.key)}" ${sheet.enabled ? 'checked' : ''}><strong data-i18n-skip>${esc(sheet.name)}</strong></label>`
+          : `<div class="map-sheet-head"><strong data-i18n-skip>${esc(sheet.name || L('Hoja 1', 'Sheet 1'))}</strong></div>`;
+        if (!sheet.enabled) return `<div class="map-sheet off" data-sheet="${si}">${picker}</div>`;
+        const rows = sheet.columns.map((col) => {
+          const sel = sheet.map[col.index] || 'omit';
+          return `<tr data-col="${col.index}">
+            <td><div class="map-col-name" data-i18n-skip>${esc(colLabel(col))}</div><div class="map-samples" data-i18n-skip>${esc(sampleOf(col))}</div></td>
+            <td><select class="select map-role" data-sheet="${si}" data-col="${col.index}" aria-label="${esc(L('Qué contiene la columna', 'What the column contains'))}" data-i18n-skip>${roleOptionsHtml(sel)}</select></td>
+          </tr>`;
+        }).join('');
+        const ignored = ignoredDataCols(sheet);
+        const ignoredHtml = ignored.length
+          ? `<p class="map-ignored">${esc(L('No se cargarán los datos de:', 'Data from these columns will not be imported:'))} ${esc(ignored.map(colLabel).join(', '))}.</p>`
+          : '';
+        const detected = TYPE_KEYS.filter((t) => sheet.guessed && sheet.guessed[t]);
+        return `<div class="map-sheet" data-sheet="${si}">
+          ${picker}
+          ${detected.length ? `<p class="map-hint">${esc(L('Columnas reconocidas como:', 'Columns recognized as:'))} ${esc(detected.map(typeLabel).join(', '))}. ${esc(L('Revisa que cada columna tenga el campo correcto.', 'Check that each column has the right field.'))}</p>` : ''}
+          <div class="map-table-wrap"><table class="map-table"><thead><tr><th>${esc(L('Columna del archivo', 'File column'))}</th><th>${esc(L('¿Qué contiene?', 'What does it contain?'))}</th></tr></thead><tbody>${rows}</tbody></table></div>
+          ${ignoredHtml}
+        </div>`;
+      }).join('');
+      mapperEl.innerHTML = `<div class="map-panel" data-step="1">
+        <div class="map-head"><div><strong>${esc(L('Paso 1 · ¿Qué hay en cada columna?', 'Step 1 · What is in each column?'))}</strong><p>${esc(L('Indica qué representa cada columna de tu archivo. Elige el campo que quieras para cada una o «No se carga» para lo que no vayas a importar.', 'Tell us what each column of your file represents. Pick the field you want for each one or “Do not import” for anything you do not want to load.'))}</p></div></div>
+        ${sheetPickerHtml()}
+        ${sheetsHtml}
+        <div class="map-actions">
+          <span class="map-hint">${esc(L('En el paso 2 verás qué campos necesita AsyncVault y podrás marcar la columna de cada uno.', 'In step 2 you will see which fields AsyncVault needs and can choose the column for each one.'))}</span>
+          <button class="btn btn-primary btn-sm" type="button" data-act="map-next">${esc(L('Siguiente: campos', 'Next: fields'))} ${AppIcon('chevronRight', { size: 'action' })}</button>
+        </div>
+      </div>`;
+      hydrateIcons(mapperEl);
+      mapperEl.onchange = (ev) => {
+        const t = ev.target;
+        if (t.classList.contains('map-role')) {
+          const si = Number(t.dataset.sheet);
+          const sheet = work.sheets[si];
+          const col = Number(t.dataset.col);
+          const val = t.value;
+          if (val === 'type') {
+            // Solo puede haber una columna de tipo por hoja.
+            for (const c of sheet.columns) if (c.index !== col && sheet.map[c.index] === 'type') sheet.map[c.index] = 'ignore';
+          }
+          if (val !== 'omit' && val !== 'ignore' && val !== 'type') {
+            // Un campo solo puede recibir una columna: libera la anterior.
+            for (const c of sheet.columns) if (c.index !== col && sheet.map[c.index] === val) sheet.map[c.index] = 'ignore';
+          }
+          sheet.map[col] = val;
+          renderStep1();
+        } else if (t.classList.contains('map-sheet-on')) {
+          const sheet = work.sheets.find((s) => s.key === t.dataset.key);
+          if (!sheet) return;
+          sheet.enabled = t.checked;
+          renderStep1();
+        }
+      };
+      mapperEl.querySelector('[data-act="map-next"]').addEventListener('click', () => {
+        if (!enabledSheets().length) { setError(L('Selecciona al menos una hoja para importar.', 'Select at least one sheet to import.')); return; }
+        setError('');
+        renderStep2();
+      });
+    }
+
+    function renderStep2() {
+      if (!work) return;
+      const blocks = [];
+      for (const sheet of enabledSheets()) {
+        for (const type of sheetTypes(sheet)) blocks.push({ sheet, type });
+      }
+      const blocksHtml = blocks.map((b) => {
+        const { sheet, type } = b;
+        const meta = fieldMeta(type) ? null : null;
+        const mappedForType = new Set();
+        for (const col of sheet.columns) {
+          const k = sheet.map[col.index];
+          const fm = fieldMeta(k);
+          if (fm && fm.types.includes(type)) mappedForType.add(k);
+        }
+        const typeFields = window.VPImport.MAP_FIELDS.filter((f) => f.types.includes(type));
+        const requiredGroups = window.VPImport.REQUIRED_ANY[type] || [];
+        const requiredKeys = new Set(requiredGroups.flat());
+        const suggestedKeys = new Set(window.VPImport.SUGGESTED_FIELDS[type] || []);
+        const order = (f) => (requiredKeys.has(f.key) ? 0 : suggestedKeys.has(f.key) ? 1 : 2);
+        const fields = typeFields.slice().sort((a, b2) => order(a) - order(b2));
+        const missingGroups = requiredGroups.filter((g) => !g.some((k) => mappedForType.has(k)));
+        const rows = fields.map((f) => {
+          const curCol = sheet.columns.find((c) => sheet.map[c.index] === f.key);
+          const colOpts = `<option value="ignore" ${curCol ? '' : 'selected'}>${esc(L('No se carga', 'Do not import'))}</option>`
+            + sheet.columns.filter((c) => sheet.map[c.index] !== 'type').map((c) => `<option value="${c.index}" ${curCol && curCol.index === c.index ? 'selected' : ''}>${esc(colLabel(c))}</option>`).join('');
+          const value = curCol ? (sheet.columnValues[curCol.index] || '') : '';
+          const req = requiredKeys.has(f.key);
+          const sug = suggestedKeys.has(f.key);
+          const badge = req ? `<span class="map-req">${esc(L('obligatorio', 'required'))}</span>`
+            : sug ? `<span class="map-sug">${esc(L('recomendado', 'recommended'))}</span>` : '';
+          const missing = req && !curCol ? ` <span class="map-missing">${esc(L('falta esta columna', 'this column is missing'))}</span>` : '';
+          return `<tr data-field="${f.key}" class="${req && !curCol ? 'missing' : ''}">
+            <td><strong>${esc(fieldLabel(f.key))}</strong> ${badge}</td>
+            <td><select class="select map-field-select" data-sheet="${work.sheets.indexOf(sheet)}" data-field="${f.key}" aria-label="${esc(fieldLabel(f.key))}" data-i18n-skip>${colOpts}</select>${missing}</td>
+            <td class="map-value" data-i18n-skip>${value ? esc(value.slice(0, 80)) : `<span class="map-muted">${esc(L('(vacío)', '(empty)'))}</span>`}</td>
+          </tr>`;
+        }).join('');
+        const missingText = missingGroups.map((g) => g.map(fieldLabel).join(' / ')).join('; ');
+        const alertHtml = missingGroups.length
+          ? `<p class="map-block-error">${esc(L('Falta un campo obligatorio:', 'A required field is missing:'))} ${esc(missingText)}. ${esc(L('Elige una columna o, si no existe en tu archivo, la importación se bloqueará al validar.', 'Choose a column or, if it does not exist in your file, the import will be blocked during validation.'))}</p>`
+          : '';
+        return `<div class="map-block" data-sheet="${work.sheets.indexOf(sheet)}" data-type="${type}">
+          <div class="map-block-head">
+            <span class="map-type-ic t-${esc(type)}">${AppIcon(TYPE_META[type].icon, { size: 'action' })}</span>
+            <strong>${esc(typeLabel(type))}</strong>
+            <span class="map-sheet-tag" data-i18n-skip>${esc(sheet.name || L('Hoja 1', 'Sheet 1'))}</span>
+          </div>
+          ${alertHtml}
+          <div class="map-table-wrap"><table class="map-table"><thead><tr><th>${esc(L('Campo de AsyncVault', 'AsyncVault field'))}</th><th>${esc(L('Columna de tu archivo', 'Column in your file'))}</th><th>${esc(L('Valor que se cargará (primer dato)', 'Value to be imported (first entry)'))}</th></tr></thead><tbody>${rows}</tbody></table></div>
+        </div>`;
+      }).join('');
+      mapperEl.innerHTML = `<div class="map-panel" data-step="2">
+        <div class="map-head"><div><strong>${esc(L('Paso 2 · Marca las columnas de cada campo', 'Step 2 · Match the column for each field'))}</strong><p>${esc(L('Estos son los campos que necesita AsyncVault para cada tipo. Revisa la columna asignada a cada uno; si un dato no existe en tu archivo o no quieres cargarlo, deja «No se carga».', 'These are the fields AsyncVault needs for each type. Check the column assigned to each one; if something does not exist in your file or you do not want to load it, leave “Do not import”.'))}</p></div></div>
+        ${blocksHtml}
+        <div class="map-actions">
+          <button class="btn btn-ghost btn-sm" type="button" data-act="map-back">${AppIcon('arrowLeft', { size: 'action' })} ${esc(L('Atrás', 'Back'))}</button>
+          <span class="map-hint">${esc(L('Cada campo solo puede recibir una columna. La validación de abajo se actualiza en cuanto cambias una asignación.', 'Each field can only receive one column. The validation below updates as soon as you change an assignment.'))}</span>
+        </div>
+      </div>`;
+      hydrateIcons(mapperEl);
+      mapperEl.onchange = (ev) => {
+        const t = ev.target;
+        if (!t.classList.contains('map-field-select')) return;
+        const si = Number(t.dataset.sheet);
+        const sheet = work.sheets[si];
+        const field = t.dataset.field;
+        const val = t.value;
+        // Quita este campo de cualquier otra columna de la hoja.
+        for (const c of sheet.columns) if (c.index !== Number(val) && sheet.map[c.index] === field) sheet.map[c.index] = 'ignore';
+        if (val === 'ignore') {
+          renderStep2();
+          revalidate();
+          return;
+        }
+        const col = Number(val);
+        sheet.map[col] = field;
+        renderStep2();
+        revalidate();
+      };
+      mapperEl.querySelector('[data-act="map-back"]').addEventListener('click', () => {
+        resetResults(); renderStep1();
+      });
+      revalidate();
+    }
+
+    function revalidate() {
+      if (!work) return;
+      const seq = ++revalSeq;
+      const sheetsOn = enabledSheets();
+      if (!sheetsOn.length) {
+        resetResults();
+        setStatus(L('Selecciona al menos una hoja para importar.', 'Select at least one sheet to import.'));
+        setStep(2);
+        return;
+      }
+      const apply = (res) => {
+        if (seq !== revalSeq || !work) return;
+        if (!res || res.ok === false) {
+          parsed = null;
+          setStatus(''); setError(trText((res && res.error) || 'No se pudo leer el archivo.')); previewEl.innerHTML = '';
+          confirmBtn.disabled = true; replaceRow.classList.add('hidden');
+          setStep(2);
+          return;
+        }
+        parsed = { kind: 'sheet', entries: res.entries || [], errors: res.errors || [], warnings: res.warnings || [] };
+        const can = renderValidationResult(res, { kind: 'sheet' });
+        setStep(can ? 3 : 2);
+      };
+      try {
+        if (work.kind === 'xlsx') {
+          const opts = { sheets: {} };
+          for (const sheet of work.sheets) {
+            opts.sheets[sheet.name] = sheet.enabled ? { map: sheet.map, headerIndex: sheet.headerIndex } : { skip: true };
+          }
+          Promise.resolve(window.VPImport.parseXlsxBytes(work.bytes, opts)).then(apply).catch((err) => apply({ ok: false, error: (err && err.message) || 'No se pudo leer el Excel.' }));
+        } else {
+          const sheet = work.sheets[0];
+          const res = window.VPImport.parseCsvText(work.text, { customMap: sheet.map, headerIndex: sheet.headerIndex });
+          apply(res);
+        }
+      } catch (err) {
+        apply({ ok: false, error: (err && err.message) || 'No se pudo leer el archivo.' });
+      }
+    }
+
+    /* ---------------- lectura de archivo ---------------- */
     async function readFile(file) {
-      resetParsed();
+      resetWork();
       if (!file) return;
       filenameEl.textContent = file.name || '';
       const ext = (String(file.name || '').split('.').pop() || '').toLowerCase();
@@ -2174,42 +2460,72 @@
           const text = await file.text();
           const res = window.VPImport.parseJsonText(text);
           if (!res.ok) throw new Error(res.error || 'El archivo no es un JSON válido.');
-          const trashCount = res.trashCount || 0;
-          const errors = res.errors || [];
-          const warnings = res.warnings || [];
           parsed = {
             kind: 'json', text, total: res.incomingCount != null ? res.incomingCount : (res.entries || []).length,
-            trashCount, entries: res.entries || [], errors, warnings,
+            trashCount: res.trashCount || 0, entries: res.entries || [], errors: res.errors || [], warnings: res.warnings || [],
           };
+          setStep(3);
           renderValidationResult(res, { kind: 'json' });
           return;
         }
+        let kind;
+        let bytes = null;
+        let text = '';
+        let analyses = [];
+        let rawSheets = [];
         if (ext === 'xlsx') {
           if (!window.VPImport) throw new Error('No se pudo cargar el lector de Excel.');
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          const res = await window.VPImport.parseXlsxBytes(bytes);
-          if (!res.ok) throw new Error(res.error || 'No se pudo leer el Excel.');
-          parsed = { kind: 'sheet', entries: res.entries || [], errors: res.errors || [], warnings: res.warnings || [] };
-          renderValidationResult(res, { kind: 'sheet' });
-          return;
-        }
-        if (ext === 'csv' || file.type === 'text/csv') {
+          kind = 'xlsx';
+          bytes = new Uint8Array(await file.arrayBuffer());
+          const analysis = await window.VPImport.analyzeXlsx(bytes);
+          if (!analysis.ok) throw new Error(analysis.error || 'No se pudo leer el Excel.');
+          analyses = analysis.sheets;
+          rawSheets = await window.VPImport.parseXlsx(bytes);
+        } else if (ext === 'csv' || file.type === 'text/csv') {
           if (!window.VPImport) throw new Error('No se pudo cargar el lector de CSV.');
-          const text = await file.text();
-          const res = window.VPImport.parseCsvText(text);
-          if (!res.ok) throw new Error(res.error || 'No se pudo leer el CSV.');
-          parsed = { kind: 'sheet', entries: res.entries || [], errors: res.errors || [], warnings: res.warnings || [] };
-          renderValidationResult(res, { kind: 'sheet' });
-          return;
+          kind = 'csv';
+          text = await file.text();
+          const analysis = window.VPImport.analyzeCsv(text);
+          if (!analysis.ok) throw new Error(analysis.error || 'No se pudo leer el CSV.');
+          analyses = analysis.sheets;
+          rawSheets = [{ name: '', rows: window.VPImport.parseCsv(text) }];
+        } else {
+          throw new Error('Formato no compatible. Usa un archivo Excel .xlsx, CSV o JSON.');
         }
-        throw new Error('Formato no compatible. Usa un archivo Excel .xlsx, CSV o JSON.');
+        const sheets = analyses.map((a, idx) => {
+          const raw = rawSheets.find((s) => (s.name || '') === (a.name || '')) || (rawSheets[idx] || { rows: [] });
+          const rows = raw.rows || [];
+          const columnValues = {};
+          const map = {};
+          for (const col of a.columns) {
+            let val = '';
+            for (let i = a.headerIndex + 1; i < rows.length; i++) {
+              const v = String((rows[i] || [])[col.index] == null ? '' : (rows[i] || [])[col.index]).trim();
+              if (v) { val = v; break; }
+            }
+            columnValues[col.index] = val;
+            if (col.suggested === 'type') map[col.index] = 'type';
+            else if (isMappedField(col.suggested)) map[col.index] = col.suggested;
+            else map[col.index] = col.nonEmpty > 0 ? 'omit' : 'ignore';
+          }
+          const instruction = analyses.length > 1 && INSTRUCTION_SHEET_RE.test(a.name || '');
+          return {
+            key: `${idx}:${a.name || ''}`, name: a.name || '', headerIndex: a.headerIndex,
+            columns: a.columns, columnValues, map, guessed: a.guessed || {}, enabled: !instruction,
+          };
+        });
+        if (!sheets.length) throw new Error('No se reconoció la fila de encabezados. Descarga la plantilla e incluye columnas como name, url, username, password, note o folder.');
+        work = { kind, bytes, text, sheets };
+        setStatus('');
+        setStep(1);
+        renderStep1();
       } catch (err) {
         setStatus('');
         setError(trText((err && err.message) || 'No se pudo leer el archivo.'));
       }
     }
 
-    $('#import-file')?.addEventListener('change', (ev) => {
+    fileInput.addEventListener('change', (ev) => {
       const f = ev.target.files && ev.target.files[0];
       if (f) readFile(f);
     });

@@ -1504,7 +1504,7 @@ await test('validación estricta de importación: campos, encabezados, tipos y J
     { type: 'password', title: 'X', url: 'bad url', username: 'u', password: '' },
     { type: 'card', title: 'C', cardNumber: '1234' },
     { type: 'unknown', title: 'T' },
-    { type: 'password', title: 'Extra', username: 'u', password: 'p', algoRaro: 'dato' },
+    { type: 'password', title: 'ColCinco', username: 'u', password: 'p', algoRaro: 'dato' },
     null,
   ]));
   assert.equal(badJson.ok, true);
@@ -1528,6 +1528,137 @@ await test('validación estricta de importación: campos, encabezados, tipos y J
   const ownJson = I.parseJsonText(JSON.stringify(own));
   assert.equal(ownJson.errors.length, 0, JSON.stringify(ownJson.errors));
   assert.equal(ownJson.entries.length, own.entries.length);
+});
+
+await test('asistente de mapeo: analiza columnas, propone campos y aplica el mapa manual', async () => {
+  const I = globalThis.VPImport;
+  // Paso 1: análisis de un CSV con encabezados propios de otro gestor (columnas, muestras y sugerencias).
+  const generic = 'ColUno,ColDos,ColTres,ColCuatro,ColCinco\nMapeada,https://map.example.com,ada,Clave-1!,dato\nOtra,https://otra.example.com,bob,Clave-2!,más\n';
+  const an = I.analyzeCsv(generic);
+  assert.equal(an.ok, true);
+  const sheet = an.sheets[0];
+  assert.equal(sheet.headerIndex, 0);
+  assert.deepEqual(sheet.columns.map((c) => c.name), ['ColUno', 'ColDos', 'ColTres', 'ColCuatro', 'ColCinco']);
+  assert.equal(sheet.columns[0].suggested, '');
+  assert.equal(sheet.columns[0].nonEmpty, 2);
+  assert.deepEqual(sheet.columns[0].samples, ['Mapeada', 'Otra']);
+  assert.deepEqual(Object.values(sheet.guessed), [false, false, false, false, false, false]);
+  // Encabezados reconocidos: sugerencia por columna y tipo detectado.
+  const nord = I.analyzeCsv('name,url,username,password,note,folder\nGitHub,https://github.com,ada,pw,nota,Trabajo\n');
+  const ns = nord.sheets[0];
+  assert.deepEqual(ns.columns.map((c) => c.suggested), ['title', 'url', 'username', 'password', 'notes', 'folder']);
+  assert.equal(ns.guessed.password, true);
+  assert.equal(ns.guessed.card, false);
+  // Un CSV mal formado se informa sin romper la interfaz.
+  const broken = I.analyzeCsv('name,url\n"A,https://x.com\n');
+  assert.equal(broken.ok, false);
+  assert.match(broken.error, /comillas sin cerrar/);
+
+  // Paso 2: con el rol elegido en el paso 1 se proponen columnas y se detectan obligatorios ausentes.
+  const cols = ns.columns;
+  const full = I.mapForType(cols, { 0: 'title', 1: 'url', 2: 'username', 3: 'password', 4: 'notes', 5: 'folder' }, 'password');
+  assert.deepEqual(full.missingRequired, []);
+  assert.equal(full.colMap[3], 'password');
+  assert.ok(full.filled.includes('password'));
+  const noPass = I.mapForType(cols, { 0: 'title', 1: 'url', 2: 'username', 3: 'ignore', 4: 'notes', 5: 'folder' }, 'password');
+  assert.deepEqual(noPass.missingRequired, ['password']);
+  assert.equal(noPass.colMap[3], undefined);
+  // Sin tocar el rol, se usan las sugerencias del encabezado.
+  const auto = I.mapForType(cols, {}, 'password');
+  assert.equal(auto.untouched, true);
+  assert.equal(auto.colMap[0], 'title');
+  assert.equal(auto.colMap[3], 'password');
+  assert.equal(auto.required[0], 'password');
+  // Tabla: el obligatorio es la tarjeta y el contacto admite nombre, correo o teléfono.
+  const cardCols = I.analyzeCsv('name,cardnumber,cvc,expirydate\nVisa,4111111111111111,123,12/2028\n').sheets[0].columns;
+  assert.deepEqual(I.mapForType(cardCols, {}, 'card').missingRequired, []);
+  const contactCols = I.analyzeCsv('name,full_name,phone_number\nAda,Ada Lovelace,+34600111222\n').sheets[0].columns;
+  assert.deepEqual(I.mapForType(contactCols, {}, 'contact').missingRequired, []);
+  assert.deepEqual(I.mapForType(contactCols, { 1: 'ignore', 2: 'ignore' }, 'contact').missingRequired, ['contact_name']);
+
+  // Mapa manual (Paso 1) sobre columnas no reconocidas: cada columna va a un campo o a «No se carga».
+  const map = { 0: 'title', 1: 'url', 2: 'username', 3: 'password', 4: 'ignore' };
+  const rows = I.parseCsv(generic);
+  const mapped = I.entriesFromRows(rows, { customMap: map });
+  assert.equal(mapped.ok, true);
+  assert.equal(mapped.errors.length, 0);
+  assert.equal(mapped.entries.length, 2);
+  assert.equal(mapped.entries[0].title, 'Mapeada');
+  assert.equal(mapped.entries[0].url, 'https://map.example.com');
+  assert.equal(mapped.entries[0].password, 'Clave-1!');
+  assert.doesNotMatch(JSON.stringify(mapped.entries), /dato/);
+  assert.ok(mapped.warnings.some((w) => w.code === 'ignored_columns' && /ColCinco/.test(w.params.names)));
+  assert.equal(mapped.warnings.some((w) => w.code === 'unknown_columns'), false);
+
+  // Columna sin asignar con datos (omit) bloquea; «No se carga» (ignore) no bloquea.
+  const omitted = I.entriesFromRows(rows, { customMap: { 0: 'title', 1: 'url', 2: 'username', 3: 'password' } });
+  assert.equal(omitted.entries.length, 0);
+  assert.ok(omitted.errors.some((e) => e.code === 'unknown_column_data' && /ColCinco/.test(e.params.names)));
+  // Una celda con datos fuera del ancho del encabezado bloquea aunque el resto esté bien mapeado.
+  const extraCell = I.parseCsv('ColUno,ColDos\nMapeada,Clave-1!,sobra\n');
+  const extraRes = I.entriesFromRows(extraCell, { customMap: { 0: 'title', 1: 'password' } });
+  assert.equal(extraRes.entries.length, 0);
+  assert.ok(extraRes.errors.some((e) => e.code === 'extra_cells'));
+  // Dos columnas al mismo campo: la segunda queda sin asignar y con datos bloquea.
+  const dupTarget = I.entriesFromRows(rows, { customMap: { 0: 'title', 1: 'url', 2: 'username', 3: 'password', 4: 'password' } });
+  assert.equal(dupTarget.entries.length, 0);
+  assert.ok(dupTarget.errors.some((e) => e.code === 'unknown_column_data' && /ColCinco/.test(e.params.names)));
+
+  // Columna de tipo mapeada al campo especial «type»: cada fila decide su tipo.
+  const mixed = 'name,type,url,username,password\nUno,password,https://a.example.com,ada,pw-1\nDos,note,,,\n';
+  const mixedRows = I.parseCsv(mixed);
+  // Una nota necesita contenido; sin columna de notas válida, se bloquea (no se inventa).
+  const mixedRes = I.entriesFromRows(mixedRows, { customMap: { 0: 'title', 1: 'type', 2: 'url', 3: 'username', 4: 'password' } });
+  assert.equal(mixedRes.entries.length, 1);
+  assert.equal(mixedRes.entries[0].type, 'password');
+  assert.ok(mixedRes.errors.some((e) => e.code === 'empty_note' && e.row === 3));
+  // Las filas de contraseña con «type» funcionan y la columna de tipo no se guarda como campo.
+  const typed = I.parseCsv('Tipo,Sitio,Secreto\npassword,ConTipo,Clave-9!\n');
+  const typedRes = I.entriesFromRows(typed, { customMap: { 0: 'type', 1: 'title', 2: 'password' }, headerIndex: 0 });
+  assert.equal(typedRes.errors.length, 0, JSON.stringify(typedRes.errors));
+  assert.equal(typedRes.entries.length, 1);
+  assert.equal(typedRes.entries[0].title, 'ConTipo');
+  assert.equal(typedRes.entries[0].password, 'Clave-9!');
+
+  // parseCsvText acepta el mismo mapa manual.
+  const csvMapped = I.parseCsvText(generic, { customMap: map });
+  assert.equal(csvMapped.errors.length, 0);
+  assert.equal(csvMapped.entries.length, 2);
+
+  // Excel: analyzeXlsx y parseXlsxBytes con mapa por hoja y hoja omitida.
+  const xlsx = I.buildXlsx([
+    { name: 'Datos', rows: [['ColUno', 'ColDos', 'ColTres', 'ColCuatro', 'ColCinco'], ['ExcelMap', 'https://ex.example.com', 'ada', 'Clave-X!', 'fuera']] },
+    { name: 'Formato', rows: [['Columna', 'Qué escribir'], ['name', 'Nombre']] },
+  ]);
+  const xan = await I.analyzeXlsx(xlsx);
+  assert.equal(xan.ok, true);
+  assert.deepEqual(xan.sheets.map((s) => s.name), ['Datos', 'Formato']);
+  assert.deepEqual(xan.sheets[0].columns.map((c) => c.name), ['ColUno', 'ColDos', 'ColTres', 'ColCuatro', 'ColCinco']);
+  const xres = await I.parseXlsxBytes(xlsx, {
+    sheets: {
+      Datos: { map: { 0: 'title', 1: 'url', 2: 'username', 3: 'password', 4: 'ignore' }, headerIndex: 0 },
+      Formato: { skip: true },
+    },
+  });
+  assert.equal(xres.ok, true);
+  assert.equal(xres.errors.length, 0, JSON.stringify(xres.errors));
+  assert.equal(xres.entries.length, 1);
+  assert.equal(xres.entries[0].title, 'ExcelMap');
+  assert.equal(xres.entries[0].password, 'Clave-X!');
+  assert.equal(xres.warnings.some((w) => w.code === 'omitted_sheet'), false);
+  // Al omitir la hoja de datos y no quedar ninguna hoja con encabezados, se informa.
+  const xskip = await I.parseXlsxBytes(xlsx, { sheets: { Datos: { skip: true }, Formato: { skip: true } } });
+  assert.equal(xskip.ok, false);
+  assert.equal(xskip.code, 'no_header');
+  // Sin mapa manual, un Excel con encabezados desconocidos pide usar el asistente.
+  const xdefault = await I.parseXlsxBytes(xlsx, { sheets: { Formato: { skip: true } } });
+  assert.equal(xdefault.ok, false);
+  assert.equal(xdefault.code, 'no_header');
+  // Con encabezados reconocidos, una columna desconocida con datos bloquea.
+  const xknown = I.buildXlsx([{ name: 'Datos', rows: [['name', 'url', 'password', 'CosaRara'], ['A', 'https://a.example.com', 'pw', 'zzz']] }]);
+  const xk = await I.parseXlsxBytes(xknown);
+  assert.equal(xk.entries.length, 0);
+  assert.ok(xk.errors.some((e) => e.code === 'unknown_column_data'));
 });
 
 await test('importar Excel .xlsx: plantilla, exportación y lectura de hojas compartidas/ocultas', async () => {

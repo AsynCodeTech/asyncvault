@@ -1619,13 +1619,25 @@ await step('panel: exportar Excel/CSV, descargar plantillas e importar CSV y XLS
   assert.match(enDlg, /Cancel/);
   assert.doesNotMatch(enDlg, /(Formato de la hoja|Elegir archivo|Plantilla Excel|Plantilla CSV|Importar datos|Cancelar)/);
   await panel.setInputFiles('#import-file', { name: 'en.csv', mimeType: 'text/csv', buffer: Buffer.from('name,url,username,password,folder\nInglés,https://en.example.com,ada,pw-1,Sala\n', 'utf8') });
+  await panel.waitForSelector('.map-panel[data-step="1"]', { timeout: 8000 });
+  const step1En = await panel.textContent('#import-mapper');
+  assert.match(step1En, /Step 1 · What is in each column\?/);
+  assert.match(step1En, /Do not import/);
+  assert.doesNotMatch(step1En, /(Paso 1|No se carga|Columna del archivo)/);
+  await panel.click('[data-act="map-next"]');
   await panel.waitForFunction(() => { const b = document.getElementById('import-confirm'); return b && !b.disabled; }, null, { timeout: 8000 });
   await sleep(350);
+  const step2En = await panel.textContent('#import-mapper');
+  assert.match(step2En, /Step 2 · Match the column for each field/);
+  assert.match(step2En, /Do not import/);
+  assert.doesNotMatch(step2En, /(Paso 2|No se carga|Contraseña)/);
   assert.match(await panel.textContent('#import-confirm'), /Import 1 item/);
   assert.match(await panel.textContent('#import-status'), /1 item ready to import\./);
   assert.doesNotMatch(await panel.textContent('#import-preview'), /Contraseña/);
   // Un archivo con errores bloquea la importación y muestra el detalle en inglés.
   await panel.setInputFiles('#import-file', { name: 'bad.csv', mimeType: 'text/csv', buffer: Buffer.from('name,cardnumber\nMala,4111111111111112\n', 'utf8') });
+  await panel.waitForSelector('.map-panel[data-step="1"]', { timeout: 8000 });
+  await panel.click('[data-act="map-next"]');
   await panel.waitForFunction(() => { const e = document.querySelector('.import-errors'); return e && /Validation errors/.test(e.textContent || ''); }, null, { timeout: 8000 });
   assert.equal(await panel.isDisabled('#import-confirm'), true, 'con errores no se puede importar');
   const badEn = await panel.textContent('#import-preview');
@@ -1674,8 +1686,15 @@ await step('panel: exportar Excel/CSV, descargar plantillas e importar CSV y XLS
   // Vista previa + importación de CSV (contraseña con carpeta) y deduplicación.
   const csv = 'name,url,username,password,note,folder\nImportada E2E,https://import-e2e.example.com,ada,Clave-E2E-99!,nota de prueba,Carpeta E2E\n';
   await panel.setInputFiles('#import-file', { name: 'e2e-import.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') });
+  await panel.waitForSelector('.map-panel[data-step="1"]', { timeout: 8000 });
+  assert.match(await panel.textContent('#import-mapper'), /Paso 1 · ¿Qué hay en cada columna\?/);
+  await panel.click('[data-act="map-next"]');
   await panel.waitForFunction(() => { const b = document.getElementById('import-confirm'); return b && !b.disabled; }, null, { timeout: 8000 });
   await sleep(200);
+  const step2Es = await panel.textContent('#import-mapper');
+  assert.match(step2Es, /Paso 2 · Marca las columnas de cada campo/);
+  assert.match(step2Es, /Contraseña/);
+  assert.match(step2Es, /No se carga/);
   const preview = await panel.textContent('#import-preview');
   assert.match(preview, /Importada E2E/);
   assert.match(preview, /Carpeta E2E/);
@@ -1696,6 +1715,8 @@ await step('panel: exportar Excel/CSV, descargar plantillas e importar CSV y XLS
   await panel.click('[data-act="open-import"]');
   await panel.waitForSelector('dialog.import-dlg[open]');
   await panel.setInputFiles('#import-file', { name: 'e2e-import.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') });
+  await panel.waitForSelector('.map-panel[data-step="1"]', { timeout: 8000 });
+  await panel.click('[data-act="map-next"]');
   await panel.waitForFunction(() => { const b = document.getElementById('import-confirm'); return b && !b.disabled; }, null, { timeout: 8000 });
   await panel.click('#import-confirm');
   await panel.waitForSelector('dialog.import-dlg', { state: 'detached' });
@@ -1713,6 +1734,8 @@ await step('panel: exportar Excel/CSV, descargar plantillas e importar CSV y XLS
     return Array.from(window.VPImport.buildExportXlsx(entries));
   });
   await panel.setInputFiles('#import-file', { name: 'e2e-import.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from(xbytes) });
+  await panel.waitForSelector('.map-panel[data-step="1"]', { timeout: 8000 });
+  await panel.click('[data-act="map-next"]');
   await panel.waitForFunction(() => { const p = document.getElementById('import-preview'); return p && /Tarjeta E2E/.test(p.textContent || ''); }, null, { timeout: 8000 });
   const xprev = await panel.textContent('#import-preview');
   assert.match(xprev, /Tarjeta E2E/);
@@ -1729,6 +1752,61 @@ await step('panel: exportar Excel/CSV, descargar plantillas e importar CSV y XLS
   assert.equal(det.entry.expMonth, '11');
   assert.equal(det.entry.expYear, '2029');
 
+  // Asistente de mapeo: encabezados propios, columnas ignoradas y campo obligatorio sin asignar.
+  await panel.click('.nav-item[data-view="settings"]');
+  await panel.waitForSelector('[data-act="open-import"]');
+  await panel.click('[data-act="open-import"]');
+  await panel.waitForSelector('dialog.import-dlg[open]');
+  const customCsv = 'Col0,Col1,Col2,Col3,NoImportar,Col5\nMapeada,https://map.example.com,ada,Clave-Map-1!,dato sensible,password\n';
+  await panel.setInputFiles('#import-file', { name: 'mapeada.csv', mimeType: 'text/csv', buffer: Buffer.from(customCsv, 'utf8') });
+  await panel.waitForSelector('.map-panel[data-step="1"]', { timeout: 8000 });
+  // Las columnas desconocidas con datos aparecen sin asignar; las mapeamos o las dejamos como «No se carga».
+  const setRole = async (col, value) => {
+    await panel.selectOption(`.map-role[data-col="${col}"]`, value);
+  };
+  await setRole(0, 'title');
+  await setRole(1, 'url');
+  await setRole(2, 'username');
+  await setRole(3, 'password');
+  await setRole(4, 'ignore');
+  await setRole(5, 'type');
+  assert.match(await panel.textContent('#import-mapper'), /No se cargarán los datos de: NoImportar/);
+  await panel.click('[data-act="map-next"]');
+  await panel.waitForFunction(() => { const b = document.getElementById('import-confirm'); return b && !b.disabled; }, null, { timeout: 8000 });
+  const mapStep2 = await panel.textContent('#import-mapper');
+  assert.match(mapStep2, /Contraseña/);
+  assert.match(mapStep2, /obligatorio/i);
+  const mapPreview = await panel.textContent('#import-preview');
+  assert.match(mapPreview, /Mapeada/);
+  assert.match(mapPreview, /Columnas con datos que elegiste no importar: NoImportar/);
+  await panel.click('#import-confirm');
+  await panel.waitForSelector('dialog.import-dlg', { state: 'detached' });
+  await sleep(400);
+  const listMapped = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'vp:list', query: '', category: 'all' }));
+  const mapped = listMapped.entries.find((e) => e.title === 'Mapeada');
+  assert.ok(mapped, 'la entrada con columnas mapeadas debe importarse');
+  const mappedDet = await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'vp:detail', id }), mapped.id);
+  assert.equal(mappedDet.entry.url, 'https://map.example.com');
+  assert.equal(mappedDet.entry.username, 'ada');
+  assert.equal(mappedDet.entry.password, 'Clave-Map-1!');
+  assert.doesNotMatch(JSON.stringify(mappedDet.entry), /dato sensible/, 'la columna «No se carga» no debe importarse');
+
+  // Paso 2: si falta un campo obligatorio (contraseña) porque se marca «No se carga», se bloquea.
+  await panel.click('.nav-item[data-view="settings"]');
+  await panel.waitForSelector('[data-act="open-import"]');
+  await panel.click('[data-act="open-import"]');
+  await panel.waitForSelector('dialog.import-dlg[open]');
+  await panel.setInputFiles('#import-file', { name: 'falta.csv', mimeType: 'text/csv', buffer: Buffer.from('name,url,username,password\nSinClave,https://sin.example.com,ada,pw-1\n', 'utf8') });
+  await panel.waitForSelector('.map-panel[data-step="1"]', { timeout: 8000 });
+  await panel.click('[data-act="map-next"]');
+  await panel.waitForSelector('.map-field-select[data-field="password"]', { timeout: 8000 });
+  await panel.selectOption('.map-field-select[data-field="password"]', 'ignore');
+  await panel.waitForFunction(() => { const e = document.querySelector('.import-errors'); return e && /Falta la contraseña/.test(e.textContent || ''); }, null, { timeout: 8000 });
+  assert.equal(await panel.isDisabled('#import-confirm'), true, 'sin contraseña asignada no se puede importar');
+  assert.match(await panel.textContent('#import-mapper'), /Falta un campo obligatorio/);
+  await panel.click('dialog.import-dlg [data-act="cancel"]');
+  await panel.waitForSelector('dialog.import-dlg', { state: 'detached' });
+
   // Validación estricta: CSV inválido y JSON inválido se muestran con detalle y no importan nada.
   const countBeforeBad = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'vp:list', query: '', category: 'all' }))).entries.length;
   await panel.click('.nav-item[data-view="settings"]');
@@ -1736,6 +1814,8 @@ await step('panel: exportar Excel/CSV, descargar plantillas e importar CSV y XLS
   await panel.click('[data-act="open-import"]');
   await panel.waitForSelector('dialog.import-dlg[open]');
   await panel.setInputFiles('#import-file', { name: 'bad.csv', mimeType: 'text/csv', buffer: Buffer.from('name,cardnumber\nTarjeta rota,4111111111111112\n', 'utf8') });
+  await panel.waitForSelector('.map-panel[data-step="1"]', { timeout: 8000 });
+  await panel.click('[data-act="map-next"]');
   await panel.waitForFunction(() => { const e = document.querySelector('.import-errors'); return e && /Luhn/.test(e.textContent || ''); }, null, { timeout: 8000 });
   assert.equal(await panel.isDisabled('#import-confirm'), true, 'el CSV con errores no debe poder importarse');
   assert.match(await panel.textContent('#import-preview'), /Errores de validación/);
